@@ -1,0 +1,4851 @@
+# 5 Effect of statistical decontamination on diagnostic detections
+run microDecon/decontam
+ask what they remove
+microDecon performs quantitative contamination correction; consensus between microDecon and decontam determines complete taxon removal.
+
+compare removed detections with expert adjudication
+determine consequences against ePCR
+Table 3 + Figure 4
+
+applied two computational decontamination tools to the sequencing
+data: microDecon, which subtracts a blank-derived contaminant profile from each
+specimen within its sequencing run, and decontam's prevalence test, which asks
+whether an ASV is more prevalent in the controls than in the specimens. Neither
+tool was designed for diagnostic use: both were built for low-biomass ecology,
+where the quantity of interest is a corrected community and a taxon lost from
+one sample is a rounding error. In a diagnostic workflow the same operation has
+a different meaning — a removed taxon is a pathogen that will not be reported.
+
+This section evaluates computational decontamination **as an intermediate step
+in the diagnostic pipeline**. Expert adjudication provides
+a clinical benchmark for asking whether signals removed by decontamination had
+been adjudicated as likely pathogens or contaminants. Diagnostic consequences
+are evaluated separately against ePCR. Three questions are answered in order:
+
+1. **What do the tools remove?** ASVs, detections, reads and affected
+   specimens, per method and per sequencing run — descriptive, no reference
+   standard required.
+2. **Is what they remove what a clinician would discard?** Of the detections
+   the panel adjudicated as contaminants, how many were removed (benefit); of
+   the detections adjudicated as known or likely pathogens, how many were
+   removed (cost). Pathogen loss is the primary safety endpoint of this
+   section, with an a priori target of zero, because a removed pathogen is a
+   missed diagnosis whereas a retained contaminant remains visible to the
+   reporting microbiologist.
+3. **What does it cost the diagnostic result?** Paired change in sensitivity
+   and specificity against ePCR, on the same specimens before and after
+   decontamination, with the discordant specimens named.
+
+### Figure 4. Computational decontamination and its impact on clinically relevant detections and diagnostic performance.
+
+key conceptual sentence for the manuscript would be:
+Computational decontamination was evaluated as an intermediate diagnostic-processing step rather than against expert adjudication as a reference standard. Expert classifications were used to assess the clinical relevance of signals removed by the algorithms, whereas ePCR served as the diagnostic reference for evaluating changes in sensitivity and specificity.
+
+
+Computational decontamination was evaluated as an intermediate diagnostic-processing step rather than against expert adjudication as a reference standard. Expert classifications were used to assess the clinical relevance of signals removed by the algorithms, whereas ePCR served as the diagnostic reference for evaluating changes in sensitivity and specificity.
+
+This section answers three questions in order: (1) what the computational methods remove, (2) whether removed detections had been adjudicated as likely contaminants or pathogens, and (3) whether applying decontamination changes diagnostic performance against ePCR.
+
+## 4.1 Run computational decontamination
+
+Only true technical negative controls are used to estimate contamination. ePCR-negative clinical specimens are part of the diagnostic population and are never treated as blanks.
+
+```{r part4-run-decontamination}
+
+# Dependencies from Sections 0-3
+required_part4_objects <- c(
+  "ps", "meta_all", "sample_tbl", "mono",
+  "agreement_df", "expert_q1",
+  "prop_ci", "match_level", "MATCH_LEVELS", "CONCORDANT_LEVELS",
+  "pick_col", "strip_db_suffix", "clean_epithet",
+  "CLINICAL_GROUPS", "CONTROL_GROUPS",
+  "TP", "FN", "TN", "FP",
+  "theme_fig2", "pt_mm", "PT_SMALL", "PT_AXIS",
+  "BLUE_D", "BLUE_M", "AMBER", "RED", "GREY_NA"
+)
+
+absent_part4 <- required_part4_objects[
+  !vapply(required_part4_objects, exists, logical(1), inherits = TRUE)
+]
+
+if (length(absent_part4)) {
+  stop(
+    "Section 4 requires upstream object(s) that are not available: ",
+    paste(absent_part4, collapse = ", ")
+  )
+}
+
+stopifnot(
+  all(c("min_reads_taxon", "min_relab_pct", "decontam_threshold") %in% names(params))
+)
+
+if (!requireNamespace("PropCIs", quietly = TRUE)) {
+  stop("Section 4 requires PropCIs: install.packages('PropCIs')")
+}
+if (!requireNamespace("microDecon", quietly = TRUE)) {
+  stop("Section 4 requires microDecon.")
+}
+if (!requireNamespace("decontam", quietly = TRUE)) {
+  stop("Section 4 requires decontam.")
+}
+
+
+# Raw ASV count matrix and taxonomy from the same phyloseq object used upstream
+otu_mat <- as(phyloseq::otu_table(ps), "matrix")
+if (!phyloseq::taxa_are_rows(ps)) {
+  otu_mat <- t(otu_mat)
+}
+storage.mode(otu_mat) <- "numeric"
+
+stopifnot(
+  all(is.finite(otu_mat)),
+  all(otu_mat >= 0)
+)
+
+tax_df <- as.data.frame(
+  as(phyloseq::tax_table(ps), "matrix"),
+  stringsAsFactors = FALSE
+) %>%
+  tibble::rownames_to_column("ASV") %>%
+  tibble::as_tibble()
+
+stopifnot(setequal(rownames(otu_mat), tax_df$ASV))
+
+meta4 <- meta_all %>%
+  dplyr::mutate(
+    SampleID = as.character(SampleID),
+    group_code = as.character(group_code)
+  )
+
+# Clinical specimens and technical negative controls represented in phyloseq.
+sample_ids <- meta4 %>%
+  dplyr::filter(
+    group_code %in% CLINICAL_GROUPS,
+    SampleID %in% colnames(otu_mat)
+  ) %>%
+  dplyr::distinct(SampleID) %>%
+  dplyr::pull(SampleID)
+
+blank_ids <- meta4 %>%
+  dplyr::filter(
+    group_code %in% CONTROL_GROUPS,
+    SampleID %in% colnames(otu_mat)
+  ) %>%
+  dplyr::distinct(SampleID) %>%
+  dplyr::pull(SampleID)
+
+if (!length(sample_ids)) stop("Section 4: no clinical specimens found in phyloseq.")
+if (!length(blank_ids)) stop("Section 4: no technical negative controls found in phyloseq.")
+
+# Explicit audit: ePCR-negative specimens are never blanks.
+stopifnot(
+  !any(
+    meta4$SampleID[meta4$group_code == "ePCR_neg"] %in% blank_ids
+  )
+)
+
+# Optional comparison with any legacy is.neg variable retained in metadata.
+if ("is.neg" %in% names(meta4)) {
+  blank_definition_audit <- meta4 %>%
+    dplyr::filter(SampleID %in% c(sample_ids, blank_ids)) %>%
+    dplyr::transmute(
+      SampleID,
+      group_code,
+      legacy_is_neg = as.logical(is.neg),
+      technical_blank = SampleID %in% blank_ids
+    ) %>%
+    dplyr::filter(
+      is.na(legacy_is_neg) |
+        legacy_is_neg != technical_blank
+    )
+} else {
+  blank_definition_audit <- tibble::tibble()
+}
+
+
+# Sequencing run assignment
+# Contamination can be run-specific. Use the run field when available; if the
+# imported metadata contains no run field, all specimens are treated as one run.
+run_col <- pick_col(
+  meta4,
+  c("seq_run", "run", "Run", "sequencing_run"),
+  required = FALSE
+)
+
+if (!is.na(run_col)) {
+  run_value <- as.character(meta4[[run_col]])
+  run_value[is.na(run_value) | !nzchar(trimws(run_value))] <- "unknown_run"
+  run_of <- stats::setNames(run_value, meta4$SampleID)
+} else {
+  run_of <- stats::setNames(
+    rep("single_run", nrow(meta4)),
+    meta4$SampleID
+  )
+  warning(
+    "Section 4: no sequencing-run column was found; microDecon is being run as a single batch."
+  )
+}
+
+stopifnot(
+  all(sample_ids %in% names(run_of)),
+  all(blank_ids %in% names(run_of))
+)
+
+runs_part4 <- unique(unname(run_of[c(blank_ids, sample_ids)]))
+runs_part4 <- runs_part4[!is.na(runs_part4)]
+
+
+# microDecon: run-wise abundance correction
+run_microdecon_one <- function(run_id) {
+
+  rb <- blank_ids[unname(run_of[blank_ids]) == run_id]
+  rs <- sample_ids[unname(run_of[sample_ids]) == run_id]
+
+  if (!length(rb)) {
+    return(list(
+      run = run_id,
+      status = "skipped_no_blank",
+      blanks = rb,
+      samples = rs,
+      result = NULL,
+      error = NA_character_
+    ))
+  }
+
+  if (!length(rs)) {
+    return(list(
+      run = run_id,
+      status = "skipped_no_clinical_sample",
+      blanks = rb,
+      samples = rs,
+      result = NULL,
+      error = NA_character_
+    ))
+  }
+  
+  # Negative controls with zero total sequencing reads cannot
+# provide an empirical contamination profile for microDecon.
+blank_reads <- colSums(
+  otu_mat[, rb, drop = FALSE]
+)
+
+if (all(blank_reads == 0)) {
+  return(
+    list(
+      run = run_id,
+      status = "skipped_empty_negative_controls",
+      blanks = rb,
+      samples = rs,
+      result = NULL,
+      error = NA_character_
+    )
+  )
+}
+if (any(blank_reads == 0)) {
+
+  rb_nonzero <- rb[
+    blank_reads > 0
+  ]
+
+  if (!length(rb_nonzero)) {
+    return(
+      list(
+        run = run_id,
+        status = "skipped_empty_negative_controls",
+        blanks = rb,
+        samples = rs,
+        result = NULL,
+        error = NA_character_
+      )
+    )
+  }
+
+  rb <- rb_nonzero
+}
+
+
+  decon_input <- data.frame(
+    OTU_ID = rownames(otu_mat),
+    otu_mat[, c(rb, rs), drop = FALSE],
+    check.names = FALSE
+  )
+
+  res <- tryCatch(
+    microDecon::decon(
+      data = decon_input,
+      numb.blanks = length(rb),
+      numb.ind = length(rs),
+      taxa = FALSE,
+      runs = 2,
+      thresh = 1,
+      prop.thresh = 0,
+      regression = 0,
+      low.threshold = 40,
+      up.threshold = 400
+    ),
+    error = function(e) e
+  )
+
+  if (inherits(res, "error")) {
+    return(list(
+      run = run_id,
+      status = "failed",
+      blanks = rb,
+      samples = rs,
+      result = NULL,
+      error = conditionMessage(res)
+    ))
+  }
+
+  if (is.null(res$decon.table)) {
+    return(list(
+      run = run_id,
+      status = "failed",
+      blanks = rb,
+      samples = rs,
+      result = NULL,
+      error = "microDecon returned no decon.table"
+    ))
+  }
+
+  missing_sample_cols <- setdiff(rs, colnames(res$decon.table))
+  if (length(missing_sample_cols)) {
+    return(list(
+      run = run_id,
+      status = "failed",
+      blanks = rb,
+      samples = rs,
+      result = NULL,
+      error = paste0(
+        "microDecon output is missing sample columns: ",
+        paste(missing_sample_cols, collapse = ", ")
+      )
+    ))
+  }
+
+  list(
+    run = run_id,
+    status = "applied",
+    blanks = rb,
+    samples = rs,
+    result = res,
+    error = NA_character_
+  )
+}
+
+md_by_run <- purrr::map(runs_part4, run_microdecon_one)
+
+microdecon_run_summary <- purrr::map_dfr(
+  md_by_run,
+  function(x) {
+    tibble::tibble(
+      run = x$run,
+      n_blanks = length(x$blanks),
+      n_clinical_samples = length(x$samples),
+      status = x$status,
+      error = x$error
+    )
+  }
+)
+
+# Start from the raw clinical count matrix. Runs that are skipped or fail remain
+# unchanged by design.
+clean_mat <- otu_mat[, sample_ids, drop = FALSE]
+
+for (r in md_by_run) {
+  if (!identical(r$status, "applied")) next
+
+  ct <- r$result$decon.table
+  corrected <- as.matrix(ct[, r$samples, drop = FALSE])
+  storage.mode(corrected) <- "numeric"
+  rownames(corrected) <- as.character(ct$OTU_ID)
+
+  if (any(!is.finite(corrected)) || any(corrected < 0)) {
+    stop("microDecon returned invalid corrected counts for run: ", r$run)
+  }
+
+  # Rows absent from decon.table are treated as removed by microDecon for the
+  # processed run; therefore zero the processed columns before reinserting the
+  # returned corrected counts.
+  clean_mat[, r$samples] <- 0
+  common_asv <- intersect(rownames(clean_mat), rownames(corrected))
+  clean_mat[common_asv, r$samples] <- corrected[common_asv, r$samples, drop = FALSE]
+}
+
+# define raw and corrected matrices early
+counts_raw <- otu_mat[, sample_ids, drop = FALSE]
+counts_md  <- clean_mat[rownames(counts_raw), sample_ids, drop = FALSE]
+
+# ASVs present in clinical specimens before microDecon but completely absent
+# from all clinical specimens after run-wise correction. This is the binary
+# microDecon support used for the conservative consensus rule.
+clinical_asv <- rownames(otu_mat)[
+  rowSums(otu_mat[, sample_ids, drop = FALSE]) > 0
+]
+
+### identify where microDecon has actually deleted a raw-positive detection:
+# Raw-positive specimen × ASV detections that microDecon reduced to zero
+md_zeroed <- counts_raw > 0 & counts_md == 0
+
+# ASVs for which microDecon removed at least one clinical detection
+microdecon_zeroed_asvs <- rownames(counts_raw)[
+  rowSums(md_zeroed) > 0
+]
+
+# Optional descriptive audit:
+# ASVs completely eliminated from the entire clinical dataset
+microdecon_complete_asvs <- rownames(counts_raw)[
+  rowSums(counts_raw) > 0 &
+  rowSums(counts_md) == 0
+]
+
+
+# Additional audit: ASVs for which microDecon changed at least one clinical
+# count, even if the ASV was not completely eliminated.
+microdecon_reduced_clinical <- clinical_asv[
+  rowSums(
+    counts_md[clinical_asv, , drop = FALSE] <
+      counts_raw[clinical_asv, , drop = FALSE]
+  ) > 0
+]
+
+
+# For a diagnostic application, the relevant event is really:
+# Did microDecon remove this ASV detection from this specimen?
+
+
+  
+# decontam prevalence test
+seqtab_dc <- t(
+  otu_mat[, c(sample_ids, blank_ids), drop = FALSE]
+)
+
+neg_dc <- rownames(seqtab_dc) %in% blank_ids
+
+stopifnot(
+  any(neg_dc),
+  any(!neg_dc)
+)
+
+decontam_result <- decontam::isContaminant(
+  seqtab_dc,
+  neg = neg_dc,
+  method = "prevalence",
+  #threshold = 0.1,
+  threshold = params$decontam_threshold,
+  normalize = TRUE,
+  detailed = TRUE
+)
+
+decontam_clinical <- intersect(
+  rownames(decontam_result)[
+    !is.na(decontam_result$p) &
+    decontam_result$contaminant
+  ],
+  clinical_asv
+)
+
+
+decontam_untestable_clinical <- intersect(
+  rownames(decontam_result)[is.na(decontam_result$p)],
+  clinical_asv
+)
+
+# microDecon abundance correction is applied first. ASVs are then explicitly
+# removed only when both methods support them as contaminants.
+zero_asvs <- function(m, asvs) {
+  out <- m
+  hit <- intersect(rownames(out), asvs)
+  if (length(hit)) out[hit, ] <- 0
+  out
+}
+
+counts_dc <- zero_asvs(counts_raw, decontam_clinical)
+# counts_final <- zero_asvs(counts_md, final_consensus_asvs)
+
+# ------------------------------------------------------------
+# Conservative consensus removal
+# ------------------------------------------------------------
+# decontam provides independent ASV-level evidence of contamination.
+# microDecon provides specimen-specific quantitative correction.
+#
+# A specimen × ASV detection is removed from the FINAL dataset only when:
+#   1. it was present in the raw data,
+#   2. microDecon reduced it to zero, AND
+#   3. decontam flagged that ASV as a contaminant.
+# ------------------------------------------------------------
+
+decontam_flag_matrix <- matrix(
+  rownames(counts_raw) %in% decontam_clinical,
+  nrow = nrow(counts_raw),
+  ncol = ncol(counts_raw),
+  dimnames = dimnames(counts_raw)
+)
+
+consensus_removed <- md_zeroed & decontam_flag_matrix
+
+consensus_removal_detail <- which(
+  consensus_removed,
+  arr.ind = TRUE
+) %>%
+  as.data.frame() %>%
+  tibble::as_tibble() %>%
+  dplyr::transmute(
+    ASV = rownames(counts_raw)[row],
+    SampleID = colnames(counts_raw)[col],
+    raw_reads = counts_raw[cbind(row, col)],
+    microDecon_reads = counts_md[cbind(row, col)]
+  ) %>%
+  dplyr::left_join(
+    tax_df,
+    by = "ASV"
+  )
+
+readr::write_tsv(
+  consensus_removal_detail,
+  file.path(
+    dir_tab,
+    "audit_section4_final_consensus_removed_detections.tsv"
+  )
+)
+
+# ASVs with at least one specimen-level removal supported by both methods
+final_consensus_asvs <- rownames(counts_raw)[
+  rowSums(consensus_removed) > 0
+]
+
+# Begin with microDecon-corrected abundances
+counts_final <- counts_md
+
+# If microDecon alone reduced a raw-positive detection to zero,
+# restore it because decontam did not independently support removal.
+restore_nonconsensus <- md_zeroed & !decontam_flag_matrix
+
+counts_final[restore_nonconsensus] <-
+  counts_raw[restore_nonconsensus]
+
+# Consensus-supported detections remain zero
+counts_final[consensus_removed] <- 0
+stopifnot(
+  identical(dimnames(counts_raw), dimnames(counts_md)),
+  identical(dimnames(counts_raw), dimnames(counts_dc)),
+  identical(dimnames(counts_raw), dimnames(counts_final))
+)
+
+STAGE_FINAL <- "Final pipeline"
+stage_counts <- list(
+  Raw = counts_raw,
+  microDecon = counts_md,
+  decontam = counts_dc
+)
+stage_counts[[STAGE_FINAL]] <- counts_final
+STAGE_LEVELS <- names(stage_counts)
+
+# Final-pipeline audits
+
+# Anything supported for removal by both methods must be absent
+stopifnot(
+  all(counts_final[consensus_removed] == 0)
+)
+
+# Anything removed only by microDecon must be retained
+stopifnot(
+  all(
+    counts_final[restore_nonconsensus] ==
+      counts_raw[restore_nonconsensus]
+  )
+)
+
+# Wherever microDecon retained a positive value,
+# the quantitative correction must remain unchanged
+md_retained <- counts_md > 0
+
+stopifnot(
+  all(
+    counts_final[md_retained] ==
+      counts_md[md_retained]
+  )
+)
+
+cat(
+  "Clinical specimens:", length(sample_ids), "\n",
+  "Technical negative controls:", length(blank_ids), "\n",
+  "microDecon ASVs completely removed from clinical specimens:",
+length(microdecon_complete_asvs), "\n",
+  "decontam candidate-contaminant ASVs in clinical specimens:",
+  length(decontam_clinical), "\n",
+  "decontam-unclassifiable clinical ASVs:",
+  length(decontam_untestable_clinical), "\n",
+  "Consensus ASVs:", length(final_consensus_asvs), "\n"
+)
+
+microdecon_run_summary
+```
+
+## 4.2 Build comparable detection tables and quantify what each method removed
+
+A detection is defined exactly as elsewhere in the manuscript: one specimen × taxon result passing the same read-count and relative-abundance reporting thresholds. The same function is applied to the raw, microDecon-corrected, decontam-filtered and final count matrices.
+
+```{r part4-detection-effect}
+
+# One detection definition used at every processing stage
+make_taxon_label <- function(genus, species) {
+  g <- strip_db_suffix(genus)
+  e <- clean_epithet(genus, species)
+
+  g[is.na(g) | !nzchar(trimws(g))] <- "Unclassified"
+
+  ifelse(
+    is.na(e) | !nzchar(trimws(e)),
+    paste(g, "sp."),
+    paste(g, e)
+  )
+}
+
+
+detect_from_counts <- function(counts, tax = tax_df) {
+
+  genus_col <- pick_col(tax, c("Genus", "genus"))
+  species_col <- pick_col(tax, c("Species", "species"))
+
+  as.data.frame(as.table(counts)) %>%
+    stats::setNames(c("ASV", "SampleID", "reads")) %>%
+    dplyr::mutate(
+      ASV = as.character(ASV),
+      SampleID = as.character(SampleID),
+      reads = as.numeric(reads)
+    ) %>%
+    dplyr::filter(reads > 0) %>%
+    dplyr::left_join(
+      tax %>%
+        dplyr::transmute(
+          ASV,
+          Genus = .data[[genus_col]],
+          Species = .data[[species_col]]
+        ),
+      by = "ASV"
+    ) %>%
+    dplyr::group_by(SampleID, Genus, Species) %>%
+    dplyr::summarise(
+      reads = sum(reads),
+      .groups = "drop"
+    ) %>%
+    dplyr::group_by(SampleID) %>%
+    dplyr::mutate(
+      rel_ab_pct = 100 * reads / sum(reads)
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(
+      Taxon_16S = make_taxon_label(Genus, Species)
+    ) %>%
+    dplyr::filter(
+      reads >= params$min_reads_taxon,
+      rel_ab_pct >= params$min_relab_pct
+    )
+}
+
+
+detections_stage <- purrr::imap_dfr(
+  stage_counts,
+  ~ detect_from_counts(.x) %>% dplyr::mutate(Stage = .y)
+) %>%
+  dplyr::mutate(
+    Stage = factor(Stage, levels = STAGE_LEVELS)
+  )
+
+# Final stage retained as a separate object for any later manuscript analyses.
+detections_decontam <- detections_stage %>%
+  dplyr::filter(Stage == STAGE_FINAL) %>%
+  dplyr::select(-Stage)
+
+
+# Guard: raw detection construction must reproduce the existing raw object
+if (exists("detections", inherits = TRUE)) {
+
+  raw_old_keys <- detections %>%
+    dplyr::filter(SampleID %in% sample_ids) %>%
+    dplyr::transmute(
+      key = paste(
+        SampleID,
+        as.character(Genus),
+        as.character(Species),
+        sep = "||"
+      )
+    ) %>%
+    dplyr::pull(key) %>%
+    sort()
+
+  raw_new_keys <- detections_stage %>%
+    dplyr::filter(Stage == "Raw") %>%
+    dplyr::transmute(
+      key = paste(
+        SampleID,
+        as.character(Genus),
+        as.character(Species),
+        sep = "||"
+      )
+    ) %>%
+    dplyr::pull(key) %>%
+    sort()
+
+  if (!identical(raw_old_keys, raw_new_keys)) {
+    stop(
+      "Section 4 raw detections do not reproduce the existing raw detection ",
+      "table. Do not interpret the decontamination results until this is fixed."
+    )
+  }
+}
+
+
+
+# Fate of every raw reported detection
+# -----------------------------------------------------------------------------
+# Taxon_16S is a cleaned display label and is NOT used as a unique detection
+# identifier. Different raw database assignments may collapse to the same
+# cleaned label. Computational fate is therefore tracked with original
+# Genus + Species.
+
+make_detection_key <- function(genus, species) {
+  paste(
+    dplyr::coalesce(as.character(genus), "<NA>"),
+    dplyr::coalesce(as.character(species), "<NA>"),
+    sep = "||"
+  )
+}
+
+
+detections_stage <- detections_stage %>%
+  dplyr::mutate(
+    DetectionKey = make_detection_key(Genus, Species)
+  )
+
+
+raw_detections <- detections_stage %>%
+  dplyr::filter(Stage == "Raw") %>%
+  dplyr::select(
+    SampleID,
+    DetectionKey,
+    Taxon_16S,
+    Genus,
+    Species,
+    reads,
+    rel_ab_pct
+  )
+
+
+# Cleaned labels can legitimately be duplicated after removal of database
+# decorations. This is an audit, not an error.
+dup_taxon_label <- raw_detections %>%
+  dplyr::count(
+    SampleID,
+    Taxon_16S,
+    name = "n_raw_assignments"
+  ) %>%
+  dplyr::filter(n_raw_assignments > 1)
+
+if (nrow(dup_taxon_label) > 0) {
+  message(
+    "Section 4: ",
+    nrow(dup_taxon_label),
+    " cleaned specimen x taxon labels represent >1 original taxonomy assignment. ",
+    "They are retained separately for computational and expert-adjudication analyses."
+  )
+  print(dup_taxon_label)
+}
+
+
+dup_taxon_label_detail <- raw_detections %>%
+  dplyr::semi_join(
+    dup_taxon_label,
+    by = c("SampleID", "Taxon_16S")
+  ) %>%
+  dplyr::arrange(
+    SampleID,
+    Taxon_16S,
+    Genus,
+    Species
+  )
+
+if (nrow(dup_taxon_label_detail) > 0) {
+  readr::write_tsv(
+    dup_taxon_label_detail,
+    file.path(
+      dir_tab,
+      "audit_section4_cleaned_taxon_label_collisions.tsv"
+    )
+  )
+}
+
+
+kept_keys <- detections_stage %>%
+  dplyr::distinct(
+    Stage,
+    SampleID,
+    DetectionKey
+  ) %>%
+  dplyr::mutate(kept = TRUE)
+
+processed_stages <- setdiff(STAGE_LEVELS, "Raw")
+
+
+detection_fate <- tidyr::expand_grid(
+  raw_detections %>%
+    dplyr::select(SampleID, DetectionKey),
+  Stage = processed_stages
+) %>%
+  dplyr::mutate(
+    Stage = factor(Stage, levels = STAGE_LEVELS)
+  ) %>%
+  dplyr::left_join(
+    kept_keys,
+    by = c("Stage", "SampleID", "DetectionKey")
+  ) %>%
+  dplyr::mutate(
+    removed = is.na(kept)
+  ) %>%
+  dplyr::select(-kept) %>%
+  dplyr::left_join(
+    raw_detections,
+    by = c("SampleID", "DetectionKey")
+  )
+
+
+# Detections newly crossing the reporting threshold after correction.
+raw_detection_keys <- raw_detections %>%
+  dplyr::distinct(SampleID, DetectionKey)
+
+
+detection_gained <- detections_stage %>%
+  dplyr::filter(Stage != "Raw") %>%
+  dplyr::distinct(
+    Stage,
+    SampleID,
+    DetectionKey
+  ) %>%
+  dplyr::anti_join(
+    raw_detection_keys,
+    by = c("SampleID", "DetectionKey")
+  ) %>%
+  dplyr::count(
+    Stage,
+    name = "n_gained",
+    .drop = FALSE
+  )
+
+
+# Read loss and method effect
+md_corrected <- colSums(counts_raw != counts_md) > 0
+n_md_corrected <- sum(md_corrected)
+
+read_loss_stage <- purrr::imap_dfr(
+  stage_counts[-1],
+  function(m, nm) {
+    raw_reads <- colSums(counts_raw)
+    tibble::tibble(
+      Stage = nm,
+      SampleID = colnames(m),
+      reads_raw = raw_reads,
+      reads_after = colSums(m),
+      pct_lost = dplyr::if_else(
+        raw_reads > 0,
+        100 * (raw_reads - colSums(m)) / raw_reads,
+        NA_real_
+      )
+    )
+  }
+)
+
+asv_decisions <- tibble::tibble(
+  ASV = clinical_asv
+) %>%
+  dplyr::mutate(
+    microDecon_zeroed_any_detection =
+      ASV %in% microdecon_zeroed_asvs,
+
+    microDecon_complete_dataset_removal =
+      ASV %in% microdecon_complete_asvs,
+
+    microDecon_any_count_change =
+      ASV %in% microdecon_reduced_clinical,
+
+    decontam_candidate =
+      ASV %in% decontam_clinical,
+
+    decontam_untestable =
+      ASV %in% decontam_untestable_clinical,
+
+    consensus_removed_any_detection =
+      ASV %in% final_consensus_asvs
+  )
+
+removal_summary <- detection_fate %>%
+  dplyr::group_by(Stage) %>%
+  dplyr::summarise(
+    n_raw = dplyr::n(),
+    n_removed = sum(removed),
+    pct_removed = 100 * mean(removed),
+    n_specimens_affected = dplyr::n_distinct(SampleID[removed]),
+    .groups = "drop"
+  ) %>%
+  dplyr::left_join(
+    detection_gained,
+    by = "Stage"
+  ) %>%
+  dplyr::mutate(
+    n_gained = dplyr::coalesce(n_gained, 0L)
+  )
+
+cat(
+  "microDecon changed counts in",
+  n_md_corrected, "of", ncol(counts_raw), "clinical specimens.\n"
+)
+print(removal_summary)
+```
+
+## 4.3 Clinical relevance of removed detections
+
+Expert adjudication is used only as a clinical benchmark for the detections removed by each computational method. The final Q1 adjudication already created in Section 3 is reused directly: known and likely pathogens are grouped as *Pathogen*, likely contaminants as *Contaminant*, and evaluations without a two-reviewer binary majority remain *Unresolved*.
+
+The two primary quantities are contaminant clearance and pathogen loss, each with an exact 95% confidence interval. Unresolved and unadjudicated removed detections are counted separately.
+
+```{r part4-expert-link}
+# # 1. Canonical specimen mapping: expert workbook -> sequencing SampleID
+# sample_label_key <- function(x) {
+#   x %>%
+#     as.character() %>%
+#     stringr::str_trim() %>%
+#     stringr::str_remove("^\\+") %>%
+#     stringr::str_to_lower()
+# }
+# 
+# sample_crosswalk <- df_valpoly %>%
+#   dplyr::transmute(
+#     sample_label_key = sample_label_key(sample_label),
+#     SampleID_seq = stringr::str_trim(as.character(Sample))
+#   ) %>%
+#   dplyr::filter(
+#     !is.na(sample_label_key),
+#     sample_label_key != "",
+#     !is.na(SampleID_seq),
+#     SampleID_seq != ""
+#   ) %>%
+#   dplyr::distinct()
+# 
+# crosswalk_conflict <- sample_crosswalk %>%
+#   dplyr::count(sample_label_key, name = "n") %>%
+#   dplyr::filter(n > 1)
+# 
+# if (nrow(crosswalk_conflict) > 0) {
+#   print(
+#     sample_crosswalk %>%
+#       dplyr::semi_join(
+#         crosswalk_conflict,
+#         by = "sample_label_key"
+#       ) %>%
+#       dplyr::arrange(sample_label_key, SampleID_seq)
+#   )
+# 
+#   stop(
+#     "Section 4: at least one sample_label maps to multiple sequencing SampleIDs."
+#   )
+# }
+# 
+# raw_sample_ids <- unique(as.character(raw_detections$SampleID))
+# 
+# # 2. Expert Q1 labels with canonical sequencing SampleIDs
+# taxonomy_string_key <- function(x) {
+#   x %>%
+#     as.character() %>%
+#     stringr::str_to_lower() %>%
+#     stringr::str_replace_all("[^a-z0-9]", "")
+# }
+# 
+# expert_q1_labels <- expert_q1 %>%
+#   dplyr::transmute(
+#     ExpertRow = dplyr::row_number(),
+#     Expert_SampleID = stringr::str_trim(as.character(SampleID)),
+#     sample_label = as.character(sample_label),
+#     sample_label_key = sample_label_key(sample_label),
+#     Taxon_expert = as.character(Taxon),
+#     expert_taxon_key = taxonomy_string_key(Taxon),
+#     Expert = dplyr::coalesce(as.character(Verdict), "Unresolved")
+#   ) %>%
+#   dplyr::left_join(
+#     sample_crosswalk,
+#     by = "sample_label_key"
+#   ) %>%
+#   dplyr::mutate(
+#     SampleID = dplyr::case_when(
+#       Expert_SampleID %in% raw_sample_ids ~ Expert_SampleID,
+#       !is.na(SampleID_seq) ~ SampleID_seq,
+#       TRUE ~ NA_character_
+#     )
+#   )
+# 
+# expert_unmatched %>%
+#   dplyr::select(
+#     dplyr::everything()
+#   )
+# 
+# # ExpertRow Expert_SampleID sample_label SampleID Taxon_expert 
+# # 89	Ep_17285	<accession>	Ep_8650	Morganellaceae_Providencia_Providencia vermicola	
+# # 214	Ep_5733	<accession>	Ep_5733	Veillonella_sp	
+# # 318	PollyMNR_5702	<accession>	PolyM_NR_5702	Yersiniaceae_Rahnella_Rahnella_sp	
+# # 380	PollyMWR_3433	<accession>	PolyM_WR_3433	Pasteurellaceae_Pasteurella_Pasteurella_sp	
+# # 391	PollyMWR_3440	<accession>	PolyM_WR_3440	Pasteurellaceae_Pasteurella_Pasteurella_sp	
+# # 405	PollyMWR_3457	<accession>	PolyM_WR_3457	Pasteurellaceae_Pasteurella_Pasteurella_sp	
+# # 443	PollyMWR_7664	<accession>	PolyM_WR_7664	Enterobacteriaceae_Escherichia_Escherichia sp.(5)	
+# # 468	PollyMWR_7782	<accession>	PolyM_WR_7782	Veillonella_sp
+# 
+# 
+# # For Ep_8650, the expert entry is Providencia vermicola while the raw sequencing assignment is only Providencia sp.. That is a single obvious resolution mismatch. 
+# # For PolyM_NR_5702, the expert entry is genus-level Rahnella and the raw specimen contains the identifiable raw Rahnella victoriana detection.    
+# # For PolyM_WR_3440, there is one raw Pasteurella detection, whereas PolyM_WR_3433 and PolyM_WR_3457 contain multiple possible Pasteurella assignments. 
+# # And Ep_5733 cannot safely be assigned because the specimen contains more than one Veillonella raw assignment.
+# 
+# # Resolve expert-to-raw taxonomy linkage
+# # ============================================================
+# # Automatic exact/suffix matching resolves most evaluations.
+# # A small number differ only because the expert workbook used
+# # a broader lineage/genus-level label than the raw 16S taxonomy.
+# #
+# # Five can be linked unambiguously to exactly one raw detection.
+# # Three remain genuinely ambiguous because >1 detection from the
+# # relevant genus is present in the same specimen.
+# 
+# # 1. Automatically resolved expert evaluations
+# expert_taxon_map_auto <- expert_taxon_candidates %>%
+#   dplyr::semi_join(
+#     expert_q1_labels %>%
+#       dplyr::filter(n_raw_matches == 1) %>%
+#       dplyr::select(ExpertRow),
+#     by = "ExpertRow"
+#   ) %>%
+#   dplyr::select(
+#     ExpertRow,
+#     SampleID,
+#     DetectionKey,
+#     Taxon_expert,
+#     Taxon_16S,
+#     Genus,
+#     Species,
+#     Expert
+#   )
+# 
+# 
+# # 2. Five manually verified, unambiguous resolution-level links
+# manual_taxon_links <- tibble::tribble(
+# 
+#   ~SampleID,
+#   ~Taxon_expert,
+#   ~Taxon_16S,
+# 
+#   "Ep_8650",
+#   "Morganellaceae_Providencia_Providencia vermicola",
+#   "Providencia sp.",
+# 
+#   "PolyM_NR_5702",
+#   "Yersiniaceae_Rahnella_Rahnella_sp",
+#   "Rahnella victoriana",
+# 
+#   "PolyM_WR_3440",
+#   "Pasteurellaceae_Pasteurella_Pasteurella_sp",
+#   "Pasteurella multocida(1)",
+# 
+#   "PolyM_WR_7664",
+#   "Enterobacteriaceae_Escherichia_Escherichia sp.(5)",
+#   "Escherichia sp.",
+# 
+#   "PolyM_WR_7782",
+#   "Veillonella_sp",
+#   "Veillonella sp."
+# )
+# 
+# 
+# expert_taxon_map_manual <- expert_q1_labels %>%
+# 
+#   dplyr::inner_join(
+#     manual_taxon_links,
+#     by = c(
+#       "SampleID",
+#       "Taxon_expert"
+#     )
+#   ) %>%
+# 
+#   dplyr::left_join(
+#     raw_taxon_lookup %>%
+#       dplyr::select(
+#         SampleID,
+#         Taxon_16S,
+#         DetectionKey,
+#         Genus,
+#         Species
+#       ),
+#     by = c(
+#       "SampleID",
+#       "Taxon_16S"
+#     )
+#   ) %>%
+# 
+#   dplyr::select(
+#     ExpertRow,
+#     SampleID,
+#     DetectionKey,
+#     Taxon_expert,
+#     Taxon_16S,
+#     Genus,
+#     Species,
+#     Expert
+#   )
+# 
+# 
+# # Each manual link must identify exactly one raw detection
+# manual_link_check <- expert_taxon_map_manual %>%
+#   dplyr::count(
+#     ExpertRow,
+#     name = "n"
+#   )
+# 
+# stopifnot(
+#   nrow(manual_link_check) == 5,
+#   all(manual_link_check$n == 1),
+#   !any(is.na(expert_taxon_map_manual$DetectionKey))
+# )
+# 
+# 
+# # 3. Final expert -> raw-detection map
+# expert_taxon_map <- dplyr::bind_rows(
+#   expert_taxon_map_auto,
+#   expert_taxon_map_manual
+# ) %>%
+#   dplyr::distinct(
+#     ExpertRow,
+#     .keep_all = TRUE
+#   )
+# 
+# 
+# # 4. Three evaluations remain genuinely ambiguous
+# expert_unmatched <- expert_q1_labels %>%
+#   dplyr::anti_join(
+#     expert_taxon_map %>%
+#       dplyr::select(ExpertRow),
+#     by = "ExpertRow"
+#   )
+# 
+# 
+# # Publication/reproducibility audit
+# stopifnot(
+#   nrow(expert_q1_labels) == 500,
+#   nrow(expert_taxon_map_auto) == 492,
+#   nrow(expert_taxon_map_manual) == 5,
+#   nrow(expert_taxon_map) == 497,
+#   nrow(expert_unmatched) == 3
+# )
+# 
+# 
+# match_rate <- tibble::tibble(
+#   n = nrow(expert_q1_labels),
+#   matched = nrow(expert_taxon_map),
+#   rate = matched / n
+# )
+# 
+# 
+# cat(
+#   sprintf(
+#     paste0(
+#       "\nExpert taxon linkage: %d/%d (%.1f%%) uniquely linked; ",
+#       "%d evaluations retained as ambiguous.\n"
+#     ),
+#     match_rate$matched,
+#     match_rate$n,
+#     100 * match_rate$rate,
+#     nrow(expert_unmatched)
+#   )
+# )
+# 
+# 
+# readr::write_tsv(
+#   expert_unmatched,
+#   file.path(
+#     dir_tab,
+#     "audit_section4_unmatched_expert_taxa.tsv"
+#   )
+# )
+# 
+# 
+# 
+# expert_sample_mapping_audit <- expert_q1_labels %>%
+#   dplyr::distinct(
+#     Expert_SampleID,
+#     sample_label,
+#     SampleID_seq,
+#     SampleID
+#   ) %>%
+#   dplyr::mutate(
+#     mapped_to_raw_sample =
+#       !is.na(SampleID) & SampleID %in% raw_sample_ids
+#   )
+# 
+# cat(
+#   "\nExpert specimen mapping:\n",
+#   sum(expert_sample_mapping_audit$mapped_to_raw_sample),
+#   "/",
+#   nrow(expert_sample_mapping_audit),
+#   "expert specimens mapped to sequencing SampleIDs\n"
+# )
+# 
+# expert_sample_unmapped <- expert_sample_mapping_audit %>%
+#   dplyr::filter(!mapped_to_raw_sample)
+# 
+# if (nrow(expert_sample_unmapped) > 0) {
+#   print(expert_sample_unmapped)
+# 
+#   readr::write_tsv(
+#     expert_sample_unmapped,
+#     file.path(
+#       dir_tab,
+#       "audit_section4_unmapped_expert_samples.tsv"
+#     )
+#   )
+# }
+# 
+# if (any(is.na(expert_q1_labels$SampleID))) {
+#   stop(
+#     "Section 4: some expert evaluations could not be mapped to the canonical ",
+#     "sequencing SampleID. Inspect `expert_sample_unmapped`."
+#   )
+# }
+# 
+# 
+# 
+# # 3. Match the expert lineage-style Taxon field to ORIGINAL raw taxonomy
+# 
+# # Example expert Taxon:
+# #   Streptococcaceae_Streptococcus_Streptococcus pyogenes
+# #
+# # Raw detection taxonomy:
+# #   Genus   = Streptococcus
+# #   Species = Streptococcus pyogenes
+# #
+# # The expert lineage therefore ends with the normalized raw Genus + Species.
+# # Matching is exact after normalization and is restricted to the same specimen.
+# 
+# raw_taxon_lookup <- raw_detections %>%
+#   dplyr::transmute(
+#     SampleID = as.character(SampleID),
+#     DetectionKey,
+#     Taxon_16S,
+#     Genus = as.character(Genus),
+#     Species = as.character(Species),
+#     raw_suffix = paste(
+#       dplyr::coalesce(Genus, ""),
+#       dplyr::coalesce(Species, ""),
+#       sep = "_"
+#     ),
+#     raw_suffix_key = taxonomy_string_key(raw_suffix)
+#   ) %>%
+#   dplyr::distinct()
+# 
+# expert_taxon_candidates <- expert_q1_labels %>%
+#   dplyr::inner_join(
+#     raw_taxon_lookup,
+#     by = "SampleID",
+#     relationship = "many-to-many"
+#   ) %>%
+#   dplyr::filter(
+#     stringr::str_ends(
+#       expert_taxon_key,
+#       raw_suffix_key
+#     )
+#   )
+# 
+# expert_taxon_match_count <- expert_taxon_candidates %>%
+#   dplyr::count(
+#     ExpertRow,
+#     name = "n_raw_matches"
+#   )
+# 
+# expert_q1_labels <- expert_q1_labels %>%
+#   dplyr::left_join(
+#     expert_taxon_match_count,
+#     by = "ExpertRow"
+#   ) %>%
+#   dplyr::mutate(
+#     n_raw_matches = dplyr::coalesce(n_raw_matches, 0L)
+#   )
+# 
+# cat(
+#   "\nExpert taxon matching:\n",
+#   sum(expert_q1_labels$n_raw_matches == 1),
+#   "/",
+#   nrow(expert_q1_labels),
+#   "expert evaluations uniquely matched\n"
+# )
+# 
+# # expert_taxon_unmatched <- expert_q1_labels %>%
+# #   dplyr::filter(n_raw_matches == 0) %>%
+# #   dplyr::select(
+# #     ExpertRow,
+# #     Expert_SampleID,
+# #     sample_label,
+# #     SampleID,
+# #     Taxon_expert,
+# #     Expert,
+# #     expert_taxon_key
+# #   )
+# # 
+# # expert_taxon_ambiguous <- expert_q1_labels %>%
+# #   dplyr::filter(n_raw_matches > 1) %>%
+# #   dplyr::select(
+# #     ExpertRow,
+# #     Expert_SampleID,
+# #     sample_label,
+# #     SampleID,
+# #     Taxon_expert,
+# #     Expert,
+# #     n_raw_matches
+# #   )
+# # 
+# # if (nrow(expert_taxon_unmatched) > 0) {
+# #   readr::write_tsv(
+# #     expert_taxon_unmatched,
+# #     file.path(
+# #       dir_tab,
+# #       "audit_section4_unmatched_expert_taxa.tsv"
+# #     )
+# #   )
+# # }
+# # 
+# # if (nrow(expert_taxon_ambiguous) > 0) {
+# #   readr::write_tsv(
+# #     expert_taxon_candidates %>%
+# #       dplyr::semi_join(
+# #         expert_taxon_ambiguous,
+# #         by = "ExpertRow"
+# #       ) %>%
+# #       dplyr::arrange(ExpertRow, DetectionKey),
+# #     file.path(
+# #       dir_tab,
+# #       "audit_section4_ambiguous_expert_taxa.tsv"
+# #     )
+# #   )
+# # 
+# #   print(expert_taxon_ambiguous)
+# # 
+# #   stop(
+# #     "Section 4: some expert taxa match more than one raw taxonomic detection. ",
+# #     "Inspect `expert_taxon_ambiguous`."
+# #   )
+# # }
+# # 
+# # # One definitive expert-evaluation -> raw-detection mapping
+# # expert_taxon_map <- expert_taxon_candidates %>%
+# #   dplyr::semi_join(
+# #     expert_q1_labels %>%
+# #       dplyr::filter(n_raw_matches == 1) %>%
+# #       dplyr::select(ExpertRow),
+# #     by = "ExpertRow"
+# #   ) %>%
+# #   dplyr::select(
+# #     ExpertRow,
+# #     SampleID,
+# #     DetectionKey,
+# #     Taxon_expert,
+# #     Taxon_16S,
+# #     Genus,
+# #     Species,
+# #     Expert
+# #   )
+# 
+# # One raw detection should not receive conflicting expert verdicts.
+# expert_detection_conflict <- expert_taxon_map %>%
+#   dplyr::group_by(SampleID, DetectionKey) %>%
+#   dplyr::summarise(
+#     n_verdict = dplyr::n_distinct(Expert),
+#     .groups = "drop"
+#   ) %>%
+#   dplyr::filter(n_verdict > 1)
+# 
+# if (nrow(expert_detection_conflict) > 0) {
+#   print(expert_detection_conflict)
+#   stop(
+#     "Section 4: conflicting expert verdicts map to the same raw detection."
+#   )
+# }
+# 
+# expert_taxon_map <- expert_taxon_map %>%
+#   dplyr::distinct(
+#     SampleID,
+#     DetectionKey,
+#     .keep_all = TRUE
+#   )
+# 
+# # 4. Join expert adjudication to detection fate
+# fate_expert <- detection_fate %>%
+#   dplyr::left_join(
+#     expert_taxon_map %>%
+#       dplyr::select(
+#         SampleID,
+#         DetectionKey,
+#         Taxon_expert,
+#         Expert
+#       ),
+#     by = c("SampleID", "DetectionKey")
+#   ) %>%
+#   dplyr::mutate(
+#     Expert = dplyr::coalesce(Expert, "Not adjudicated"),
+#     Expert = factor(
+#       Expert,
+#       levels = c(
+#         "Pathogen",
+#         "Contaminant",
+#         "Unresolved",
+#         "Not adjudicated"
+#       )
+#     )
+#   )
+# 
+# match_rate <- expert_q1_labels %>%
+#   dplyr::summarise(
+#     n = dplyr::n(),
+#     matched = sum(n_raw_matches == 1),
+#     rate = matched / n
+#   )
+# 
+# expert_unmatched <- expert_taxon_unmatched
+# 
+# cat(
+#   sprintf(
+#     "Adjudicated taxa uniquely matched to raw 16S detections: %d/%d (%.1f%%)\n",
+#     match_rate$matched,
+#     match_rate$n,
+#     100 * match_rate$rate
+#   )
+# )
+# 
+# if (match_rate$rate < 0.5) {
+#   print(utils::head(expert_taxon_unmatched, 30))
+# 
+#   stop(
+#     sprintf(
+#       paste0(
+#         "Only %d/%d expert taxa (%.1f%%) could be uniquely linked to a ",
+#         "raw 16S detection. Inspect `expert_taxon_unmatched`."
+#       ),
+#       match_rate$matched,
+#       match_rate$n,
+#       100 * match_rate$rate
+#     )
+#   )
+# }
+# 
+# # 5. Benefit and safety endpoints
+# expert_crosstab <- fate_expert %>%
+#   dplyr::count(
+#     Stage,
+#     Expert,
+#     removed,
+#     name = "n",
+#     .drop = FALSE
+#   ) %>%
+#   dplyr::group_by(Stage, Expert) %>%
+#   dplyr::mutate(
+#     pct_of_class = 100 * n / sum(n)
+#   ) %>%
+#   dplyr::ungroup()
+# 
+# expert_endpoints <- fate_expert %>%
+#   dplyr::filter(
+#     Expert %in% c("Pathogen", "Contaminant")
+#   ) %>%
+#   dplyr::group_by(Stage, Expert) %>%
+#   dplyr::summarise(
+#     x = sum(removed),
+#     n = dplyr::n(),
+#     .groups = "drop"
+#   ) %>%
+#   dplyr::rowwise() %>%
+#   dplyr::mutate(
+#     ci = list(
+#       prop_ci(x, n) %>%
+#         dplyr::select(est, lo, hi, label)
+#     )
+#   ) %>%
+#   dplyr::ungroup() %>%
+#   tidyr::unnest(ci) %>%
+#   dplyr::mutate(
+#     Endpoint = dplyr::if_else(
+#       as.character(Expert) == "Contaminant",
+#       "Expert-classified likely contaminant removed",
+#       "Pathogen loss"
+#     ),
+#     count = sprintf("%d/%d", x, n),
+#     estimate = est,
+#     lower = lo,
+#     upper = hi
+#   ) %>%
+#   dplyr::select(
+#     Stage,
+#     Expert,
+#     Endpoint,
+#     x,
+#     n,
+#     count,
+#     estimate,
+#     lower,
+#     upper,
+#     label
+#   )
+# 
+# # Expert Q1 interpretation vs final computational pipeline
+# expert_vs_decontam_final <- expert_crosstab %>%
+# 
+#   dplyr::filter(
+#     as.character(Stage) ==
+#       "Final pipeline",
+#     Expert %in%
+#       c(
+#         "Pathogen",
+#         "Contaminant"
+#       )
+#   ) %>%
+# 
+#   dplyr::mutate(
+# 
+#     Expert_class =
+#       dplyr::recode(
+#         as.character(Expert),
+#         "Pathogen" =
+#           "Expert-adjudicated pathogen",
+#         "Contaminant" =
+#           "Expert-adjudicated likely contaminant"
+#       ),
+# 
+#     Computational_status =
+#       dplyr::if_else(
+#         removed,
+#         "Removed by final computational pipeline",
+#         "Retained by final computational pipeline"
+#       )
+#   ) %>%
+# 
+#   dplyr::select(
+#     Expert_class,
+#     Computational_status,
+#     n,
+#     pct_of_class
+#   )
+# 
+# 
+# expert_vs_decontam_final
+# 
+# TableS4_expert_vs_decontam <- expert_vs_decontam_final %>%
+# 
+#   dplyr::mutate(
+#     Result =
+#       sprintf(
+#         "%d (%.1f%%)",
+#         n,
+#         pct_of_class
+#       )
+#   ) %>%
+# 
+#   dplyr::select(
+#     Expert_class,
+#     Computational_status,
+#     Result
+#   ) %>%
+# 
+#   tidyr::pivot_wider(
+#     names_from =
+#       Computational_status,
+#     values_from =
+#       Result
+#   ) %>%
+# 
+#   gt::gt(
+#     rowname_col =
+#       "Expert_class"
+#   ) %>%
+# 
+#   gt::tab_header(
+#     title =
+#       gt::md(
+#         "**Expert clinical adjudication versus computational decontamination**"
+#       )
+#   ) %>%
+# 
+#   gt::cols_label(
+#     `Removed by final computational pipeline` =
+#       "Removed",
+#     `Retained by final computational pipeline` =
+#       "Retained"
+#   ) %>%
+# 
+#   gt::tab_source_note(
+#     source_note =
+#       gt::md(
+#         paste0(
+#           "**Notes:** Expert Q1 'likely contaminant' is a clinical interpretation ",
+#           "of the 16S detection in its patient/specimen context and is not synonymous ",
+#           "with laboratory contamination. Expert adjudication is used here as a ",
+#           "clinical benchmark, not as a reference standard for computational ",
+#           "contamination classification."
+#         )
+#       )
+#   )
+# 
+# 
+# TableS4_expert_vs_decontam
+# # It cross-tabulates expert Q1 classification against final computational removal. The code explicitly constructs it as a final-pipeline retained/removed comparison and explains that expert “likely contaminant” is a clinical benchmark, not a contamination reference standard
+# 
+# # Export expert classification vs computational decontamination
+# 
+# # editable audit/source
+# writexl::write_xlsx(
+#   expert_vs_decontam_final,
+#   file.path(
+#     dir_cmi_source,
+#     "Expert_vs_computational_decontamination_audit.xlsx"
+#   )
+# )
+# 
+# # formatted review version
+# gt::gtsave(
+#   TableS4_expert_vs_decontam,
+#   filename = "Expert_vs_computational_decontamination_audit.png",
+#   path = dir_cmi_review,
+#   zoom = 3,
+#   expand = 5
+# )
+# 
+# 
+# 
+# 
+# # p_expert_vs_decontam <- expert_vs_decontam_final %>%
+# # 
+# #   dplyr::mutate(
+# # 
+# #     Expert_class =
+# #       factor(
+# #         Expert_class,
+# #         levels = c(
+# #           "Expert-adjudicated likely contaminant",
+# #           "Expert-adjudicated pathogen"
+# #         )
+# #       ),
+# # 
+# #     Computational_status =
+# #       factor(
+# #         Computational_status,
+# #         levels = c(
+# #           "Removed by final computational pipeline",
+# #           "Retained by final computational pipeline"
+# #         )
+# #       )
+# #   ) %>%
+# # 
+# #   ggplot2::ggplot(
+# #     ggplot2::aes(
+# #       x = Expert_class,
+# #       y = pct_of_class,
+# #       fill = Computational_status
+# #     )
+# #   ) +
+# # 
+# #   ggplot2::geom_col(
+# #     width = 0.65
+# #   ) +
+# # 
+# #   ggplot2::geom_text(
+# #     ggplot2::aes(
+# #       label =
+# #         sprintf(
+# #           "%d (%.1f%%)",
+# #           n,
+# #           pct_of_class
+# #         )
+# #     ),
+# #     position =
+# #       ggplot2::position_stack(
+# #         vjust = 0.5
+# #       ),
+# #     size = 3.1
+# #   ) +
+# # 
+# #   ggplot2::coord_flip() +
+# # 
+# #   ggplot2::labs(
+# #     x = NULL,
+# #     y = "Detections within expert class (%)",
+# #     fill = NULL,
+# #     title =
+# #       "Expert clinical adjudication versus computational decontamination"
+# #   ) +
+# # 
+# #   ggplot2::theme_classic() +
+# # 
+# #   ggplot2::theme(
+# #     legend.position =
+# #       "bottom"
+# #   )
+# # 
+# # 
+# # p_expert_vs_decontam
+# 
+# unresolved_removed <- fate_expert %>%
+#   dplyr::filter(
+#     removed,
+#     Expert %in% c("Unresolved", "Not adjudicated")
+#   ) %>%
+#   dplyr::count(
+#     Stage,
+#     name = "n_unresolved_unadjudicated"
+#   )
+# 
+# pathogens_lost <- fate_expert %>%
+#   dplyr::filter(
+#     Expert == "Pathogen",
+#     removed
+#   ) %>%
+#   dplyr::select(
+#     Stage,
+#     SampleID,
+#     DetectionKey,
+#     Taxon_16S,
+#     Taxon_expert,
+#     Genus,
+#     Species,
+#     reads,
+#     rel_ab_pct
+#   ) %>%
+#   dplyr::arrange(Stage, dplyr::desc(rel_ab_pct))
+# 
+# expert_endpoints
+```
+
+## 4.3 Clinical relevance of removed detections
+
+Expert adjudication is used only as a clinical benchmark for the detections removed by each computational method. The final Q1 adjudication already created in Section 3 is reused directly: known and likely pathogens are grouped as *Pathogen*, likely contaminants as *Contaminant*, and evaluations without a two-reviewer binary majority remain *Unresolved*.
+
+The two primary quantities are contaminant clearance and pathogen loss, each with an exact 95% confidence interval. Unresolved and unadjudicated removed detections are counted separately.
+
+```{r}
+
+# Expert Q1 -> raw 16S detection linkage
+
+# 1. Canonical specimen mapping:
+#    expert workbook -> sequencing SampleID
+
+sample_label_key <- function(x) {
+  x %>%
+    as.character() %>%
+    stringr::str_trim() %>%
+    stringr::str_remove("^\\+") %>%
+    stringr::str_to_lower()
+}
+
+
+sample_crosswalk <- df_valpoly %>%
+  dplyr::transmute(
+    sample_label_key =
+      sample_label_key(sample_label),
+
+    SampleID_seq =
+      stringr::str_trim(
+        as.character(Sample)
+      )
+  ) %>%
+  dplyr::filter(
+    !is.na(sample_label_key),
+    sample_label_key != "",
+    !is.na(SampleID_seq),
+    SampleID_seq != ""
+  ) %>%
+  dplyr::distinct()
+
+
+crosswalk_conflict <- sample_crosswalk %>%
+  dplyr::count(
+    sample_label_key,
+    name = "n"
+  ) %>%
+  dplyr::filter(
+    n > 1
+  )
+
+
+if (nrow(crosswalk_conflict) > 0) {
+
+  print(
+    sample_crosswalk %>%
+      dplyr::semi_join(
+        crosswalk_conflict,
+        by = "sample_label_key"
+      ) %>%
+      dplyr::arrange(
+        sample_label_key,
+        SampleID_seq
+      )
+  )
+
+  stop(
+    "Section 4: at least one sample_label maps to multiple sequencing SampleIDs."
+  )
+}
+
+
+raw_sample_ids <-
+  unique(
+    as.character(
+      raw_detections$SampleID
+    )
+  )
+
+
+# 2. Expert Q1 labels with canonical sequencing SampleID
+taxonomy_string_key <- function(x) {
+  x %>%
+    as.character() %>%
+    stringr::str_to_lower() %>%
+    stringr::str_replace_all(
+      "[^a-z0-9]",
+      ""
+    )
+}
+
+
+expert_q1_labels <- expert_q1 %>%
+
+  dplyr::transmute(
+
+    ExpertRow =
+      dplyr::row_number(),
+
+    Expert_SampleID =
+      stringr::str_trim(
+        as.character(SampleID)
+      ),
+
+    sample_label =
+      as.character(sample_label),
+
+    sample_label_key =
+      sample_label_key(
+        sample_label
+      ),
+
+    Taxon_expert =
+      as.character(Taxon),
+
+    expert_taxon_key =
+      taxonomy_string_key(
+        Taxon
+      ),
+
+    Expert =
+      dplyr::coalesce(
+        as.character(Verdict),
+        "Unresolved"
+      )
+  ) %>%
+
+  dplyr::left_join(
+    sample_crosswalk,
+    by = "sample_label_key"
+  ) %>%
+
+  dplyr::mutate(
+
+    SampleID =
+      dplyr::case_when(
+
+        Expert_SampleID %in%
+          raw_sample_ids ~
+          Expert_SampleID,
+
+        !is.na(SampleID_seq) ~
+          SampleID_seq,
+
+        TRUE ~
+          NA_character_
+      )
+  )
+
+
+# 3. Audit specimen mapping
+expert_sample_mapping_audit <-
+  expert_q1_labels %>%
+
+  dplyr::distinct(
+    Expert_SampleID,
+    sample_label,
+    SampleID_seq,
+    SampleID
+  ) %>%
+
+  dplyr::mutate(
+    mapped_to_raw_sample =
+      !is.na(SampleID) &
+      SampleID %in%
+      raw_sample_ids
+  )
+
+
+cat(
+  "\nExpert specimen mapping:\n",
+  sum(
+    expert_sample_mapping_audit$
+      mapped_to_raw_sample
+  ),
+  "/",
+  nrow(
+    expert_sample_mapping_audit
+  ),
+  "expert specimens mapped to sequencing SampleIDs\n"
+)
+
+
+expert_sample_unmapped <-
+  expert_sample_mapping_audit %>%
+  dplyr::filter(
+    !mapped_to_raw_sample
+  )
+
+
+if (
+  nrow(
+    expert_sample_unmapped
+  ) > 0
+) {
+
+  print(
+    expert_sample_unmapped
+  )
+
+  readr::write_tsv(
+    expert_sample_unmapped,
+    file.path(
+      dir_tab,
+      "audit_section4_unmapped_expert_samples.tsv"
+    )
+  )
+}
+
+
+if (
+  any(
+    is.na(
+      expert_q1_labels$SampleID
+    )
+  )
+) {
+
+  stop(
+    "Section 4: some expert evaluations could not be mapped to the canonical sequencing SampleID. ",
+    "Inspect `expert_sample_unmapped`."
+  )
+}
+
+
+# 4. Raw taxonomy lookup
+raw_taxon_lookup <-
+  raw_detections %>%
+
+  dplyr::transmute(
+
+    SampleID =
+      as.character(
+        SampleID
+      ),
+
+    DetectionKey,
+
+    Taxon_16S,
+
+    Genus =
+      as.character(
+        Genus
+      ),
+
+    Species =
+      as.character(
+        Species
+      ),
+
+    raw_suffix =
+      paste(
+        dplyr::coalesce(
+          Genus,
+          ""
+        ),
+        dplyr::coalesce(
+          Species,
+          ""
+        ),
+        sep = "_"
+      ),
+
+    raw_suffix_key =
+      taxonomy_string_key(
+        raw_suffix
+      ),
+
+    raw_genus_key =
+      taxonomy_string_key(
+        Genus
+      )
+  ) %>%
+
+  dplyr::distinct()
+
+
+# 5. Primary exact/suffix linkage
+# Example:
+#
+# expert:
+# Streptococcaceae_Streptococcus_Streptococcus pyogenes
+#
+# raw:
+# Genus   = Streptococcus
+# Species = Streptococcus pyogenes
+#
+# The expert lineage ends with the normalized raw Genus + Species.
+
+expert_taxon_candidates <-
+  expert_q1_labels %>%
+
+  dplyr::inner_join(
+    raw_taxon_lookup,
+    by = "SampleID",
+    relationship = "many-to-many"
+  ) %>%
+
+  dplyr::filter(
+    stringr::str_ends(
+      expert_taxon_key,
+      raw_suffix_key
+    )
+  )
+
+
+expert_taxon_match_count <-
+  expert_taxon_candidates %>%
+
+  dplyr::count(
+    ExpertRow,
+    name = "n_raw_matches"
+  )
+
+
+expert_q1_labels <-
+  expert_q1_labels %>%
+
+  dplyr::left_join(
+    expert_taxon_match_count,
+    by = "ExpertRow"
+  ) %>%
+
+  dplyr::mutate(
+    n_raw_matches =
+      dplyr::coalesce(
+        n_raw_matches,
+        0L
+      )
+  )
+
+
+# Exact matches must not be ambiguous
+expert_exact_ambiguous <-
+  expert_q1_labels %>%
+  dplyr::filter(
+    n_raw_matches > 1
+  )
+
+
+if (
+  nrow(
+    expert_exact_ambiguous
+  ) > 0
+) {
+
+  print(
+    expert_exact_ambiguous
+  )
+
+  stop(
+    "Section 4: exact expert-taxonomy matching produced multiple raw detections."
+  )
+}
+
+
+expert_taxon_map_exact <-
+  expert_taxon_candidates %>%
+
+  dplyr::semi_join(
+    expert_q1_labels %>%
+      dplyr::filter(
+        n_raw_matches == 1
+      ) %>%
+      dplyr::select(
+        ExpertRow
+      ),
+    by = "ExpertRow"
+  ) %>%
+
+  dplyr::select(
+    ExpertRow,
+    SampleID,
+    DetectionKey,
+    Taxon_expert,
+    Taxon_16S,
+    Genus,
+    Species,
+    Expert
+  ) %>%
+
+  dplyr::mutate(
+    match_source =
+      "Exact normalized taxonomy match"
+  )
+
+
+
+# 6. Resolution-level fallback for unmatched rows
+# IMPORTANT:
+#
+# This does NOT change the expert taxon label.
+#
+# It asks whether an unmatched expert lineage contains the same
+# genus as exactly one raw detection in that specimen.
+#
+# This handles cases such as:
+#   Providencia vermicola -> Providencia sp.
+#   Rahnella sp.          -> Rahnella victoriana
+#   Pasteurella sp.       -> one unique Pasteurella detection
+#
+# If >1 raw detection from that genus exists, the evaluation
+# remains unresolved rather than being forced onto one species.
+
+expert_resolution_candidates <-
+  expert_q1_labels %>%
+
+  dplyr::filter(
+    n_raw_matches == 0
+  ) %>%
+
+  dplyr::inner_join(
+    raw_taxon_lookup,
+    by = "SampleID",
+    relationship = "many-to-many"
+  ) %>%
+
+  dplyr::filter(
+    !is.na(raw_genus_key),
+    raw_genus_key != "",
+    stringr::str_detect(
+      expert_taxon_key,
+      raw_genus_key
+    )
+  )
+
+
+expert_resolution_count <-
+  expert_resolution_candidates %>%
+
+  dplyr::count(
+    ExpertRow,
+    name =
+      "n_genus_candidates"
+  )
+
+
+expert_resolution_unique <-
+  expert_resolution_count %>%
+
+  dplyr::filter(
+    n_genus_candidates == 1
+  )
+
+
+expert_resolution_ambiguous <-
+  expert_resolution_count %>%
+
+  dplyr::filter(
+    n_genus_candidates > 1
+  )
+
+
+expert_taxon_map_resolution <-
+  expert_resolution_candidates %>%
+
+  dplyr::semi_join(
+    expert_resolution_unique,
+    by = "ExpertRow"
+  ) %>%
+
+  dplyr::select(
+    ExpertRow,
+    SampleID,
+    DetectionKey,
+    Taxon_expert,
+    Taxon_16S,
+    Genus,
+    Species,
+    Expert
+  ) %>%
+
+  dplyr::mutate(
+    match_source =
+      "Unique same-genus resolution match"
+  )
+
+
+# 7. Final expert -> raw detection map
+expert_taxon_map <-
+  dplyr::bind_rows(
+    expert_taxon_map_exact,
+    expert_taxon_map_resolution
+  ) %>%
+
+  dplyr::distinct(
+    ExpertRow,
+    .keep_all = TRUE
+  )
+
+
+# Any remaining unmatched rows are deliberately not forced.
+expert_unmatched <-
+  expert_q1_labels %>%
+
+  dplyr::anti_join(
+    expert_taxon_map %>%
+      dplyr::select(
+        ExpertRow
+      ),
+    by = "ExpertRow"
+  )
+
+
+# 8. Matching audits
+match_rate <-
+  tibble::tibble(
+
+    n =
+      nrow(
+        expert_q1_labels
+      ),
+
+    matched =
+      nrow(
+        expert_taxon_map
+      ),
+
+    rate =
+      matched / n
+  )
+
+
+cat(
+  sprintf(
+    paste0(
+      "\nExpert taxon linkage: ",
+      "%d/%d (%.1f%%) linked; ",
+      "%d retained as unresolved linkage.\n"
+    ),
+    match_rate$matched,
+    match_rate$n,
+    100 * match_rate$rate,
+    nrow(expert_unmatched)
+  )
+)
+
+
+cat(
+  "\nResolution-level links:\n"
+)
+
+print(
+  expert_taxon_map_resolution %>%
+    dplyr::select(
+      ExpertRow,
+      SampleID,
+      Taxon_expert,
+      Taxon_16S,
+      Genus,
+      Species,
+      match_source
+    )
+)
+
+
+cat(
+  "\nRemaining unresolved expert-taxonomy links:\n"
+)
+
+print(
+  expert_unmatched %>%
+    dplyr::select(
+      ExpertRow,
+      SampleID,
+      Taxon_expert,
+      Expert
+    )
+)
+
+
+readr::write_tsv(
+  expert_taxon_map_resolution,
+  file.path(
+    dir_tab,
+    "audit_section4_resolution_level_expert_links.tsv"
+  )
+)
+
+
+readr::write_tsv(
+  expert_unmatched,
+  file.path(
+    dir_tab,
+    "audit_section4_unmatched_expert_taxa.tsv"
+  )
+)
+
+
+# Based on the current dataset:
+# 492 should link by exact/suffix taxonomy
+# 5 should link uniquely at genus-resolution level
+# 3 should remain unresolved
+stopifnot(
+  nrow(
+    expert_q1_labels
+  ) == 500,
+
+  nrow(
+    expert_taxon_map_exact
+  ) == 492,
+
+  nrow(
+    expert_taxon_map_resolution
+  ) == 4,
+
+  nrow(
+    expert_taxon_map
+  ) == 496,
+
+  nrow(
+    expert_unmatched
+  ) == 4
+)
+
+# Ep_8650       Providencia vermicola → Providencia sp.
+# PolyM_NR_5702 Rahnella sp.          → Rahnella victoriana
+# PolyM_WR_3440 Pasteurella sp.       → Pasteurella multocida(1)
+# PolyM_WR_7664 Escherichia sp.(5)    → Escherichia sp.
+
+# remaining unresolved evaluations are:
+# Ep_5733       Veillonella_sp
+# PolyM_WR_3433 Pasteurella_sp
+# PolyM_WR_3457 Pasteurella_sp
+# PolyM_WR_7782 Veillonella_sp
+
+
+# 9. Guard against two expert evaluations mapping to the
+#    same raw detection
+expert_detection_duplicates <-
+  expert_taxon_map %>%
+
+  dplyr::count(
+    SampleID,
+    DetectionKey,
+    name =
+      "n_expert_rows"
+  ) %>%
+
+  dplyr::filter(
+    n_expert_rows > 1
+  )
+
+
+if (
+  nrow(
+    expert_detection_duplicates
+  ) > 0
+) {
+
+  print(
+    expert_taxon_map %>%
+      dplyr::semi_join(
+        expert_detection_duplicates,
+        by =
+          c(
+            "SampleID",
+            "DetectionKey"
+          )
+      ) %>%
+      dplyr::arrange(
+        SampleID,
+        DetectionKey
+      )
+  )
+
+  stop(
+    "Section 4: more than one expert evaluation maps to the same raw detection."
+  )
+}
+
+
+# 10. Join expert adjudication to computational detection fate
+fate_expert <-
+  detection_fate %>%
+
+  dplyr::left_join(
+    expert_taxon_map %>%
+      dplyr::select(
+        SampleID,
+        DetectionKey,
+        Taxon_expert,
+        Expert
+      ),
+    by =
+      c(
+        "SampleID",
+        "DetectionKey"
+      )
+  ) %>%
+
+  dplyr::mutate(
+
+    Expert =
+      dplyr::coalesce(
+        Expert,
+        "Not adjudicated"
+      ),
+
+    Expert =
+      factor(
+        Expert,
+        levels =
+          c(
+            "Pathogen",
+            "Contaminant",
+            "Unresolved",
+            "Not adjudicated"
+          )
+      )
+  )
+
+
+# 11. Expert classification x computational removal
+expert_crosstab <-
+  fate_expert %>%
+
+  dplyr::count(
+    Stage,
+    Expert,
+    removed,
+    name = "n",
+    .drop = FALSE
+  ) %>%
+
+  dplyr::group_by(
+    Stage,
+    Expert
+  ) %>%
+
+  dplyr::mutate(
+    pct_of_class =
+      100 * n / sum(n)
+  ) %>%
+
+  dplyr::ungroup()
+
+# 12. Clinical-relevance endpoints for Figure 4B / Table 3
+expert_endpoints <-
+  fate_expert %>%
+
+  dplyr::filter(
+    Expert %in%
+      c(
+        "Pathogen",
+        "Contaminant"
+      )
+  ) %>%
+
+  dplyr::group_by(
+    Stage,
+    Expert
+  ) %>%
+
+  dplyr::summarise(
+    x =
+      sum(
+        removed
+      ),
+
+    n =
+      dplyr::n(),
+
+    .groups =
+      "drop"
+  ) %>%
+
+  dplyr::rowwise() %>%
+
+  dplyr::mutate(
+    ci =
+      list(
+        prop_ci(
+          x,
+          n
+        ) %>%
+          dplyr::select(
+            est,
+            lo,
+            hi,
+            label
+          )
+      )
+  ) %>%
+
+  dplyr::ungroup() %>%
+
+  tidyr::unnest(
+    ci
+  ) %>%
+
+  dplyr::mutate(
+
+    Endpoint =
+      dplyr::if_else(
+        as.character(
+          Expert
+        ) ==
+          "Contaminant",
+
+        "Expert-classified likely contaminant removed",
+
+        "Pathogen loss"
+      ),
+
+    count =
+      sprintf(
+        "%d/%d",
+        x,
+        n
+      ),
+
+    estimate =
+      est,
+
+    lower =
+      lo,
+
+    upper =
+      hi
+  ) %>%
+
+  dplyr::select(
+    Stage,
+    Expert,
+    Endpoint,
+    x,
+    n,
+    count,
+    estimate,
+    lower,
+    upper,
+    label
+  )
+
+
+# 13. Removed unresolved / unadjudicated detections
+unresolved_removed <-
+  fate_expert %>%
+
+  dplyr::filter(
+    removed,
+    Expert %in%
+      c(
+        "Unresolved",
+        "Not adjudicated"
+      )
+  ) %>%
+
+  dplyr::count(
+    Stage,
+    name =
+      "n_unresolved_unadjudicated"
+  )
+
+# 14. Removed pathogen audit
+pathogens_lost <-
+  fate_expert %>%
+
+  dplyr::filter(
+    Expert ==
+      "Pathogen",
+    removed
+  ) %>%
+
+  dplyr::select(
+    Stage,
+    SampleID,
+    DetectionKey,
+    Taxon_16S,
+    Taxon_expert,
+    Genus,
+    Species,
+    reads,
+    rel_ab_pct
+  ) %>%
+
+  dplyr::arrange(
+    Stage,
+    dplyr::desc(
+      rel_ab_pct
+    )
+  )
+
+
+expert_endpoints
+
+expert_taxon_map_resolution %>%
+  dplyr::select(
+    ExpertRow,
+    SampleID,
+    Taxon_expert,
+    Taxon_16S,
+    Genus,
+    Species
+  )
+
+expert_unmatched %>%
+  dplyr::select(
+    ExpertRow,
+    SampleID,
+    Taxon_expert
+  )
+
+raw_taxon_lookup %>%
+  dplyr::filter(
+    SampleID %in% expert_unmatched$SampleID
+  ) %>%
+  dplyr::select(
+    SampleID,
+    DetectionKey,
+    Taxon_16S,
+    Genus,
+    Species,
+    raw_suffix,
+    raw_suffix_key
+  ) %>%
+  dplyr::arrange(
+    SampleID,
+    Genus,
+    Species
+  )
+
+raw_taxon_lookup %>%
+  dplyr::filter(
+    SampleID == "PolyM_WR_7782"
+  )
+```
+
+## 4.4 decontam threshold sensitivity analysis
+
+Because the decontam prevalence statistic is continuous, the clinical trade-off can be recomputed across candidate thresholds without refitting the prevalence model. This analysis is supplementary and does not change the prespecified threshold used in the main analysis.
+
+```{r part4-threshold-tradeoff}
+# p-values from the conventional decontam prevalence test.
+# For isContaminant(), an ASV is called a contaminant when p < threshold.
+
+dc_p <- stats::setNames(
+  decontam_result$p,
+  rownames(decontam_result)
+)
+build_consensus_counts <- function(dc_flagged) {
+
+  dc_flag_matrix <- matrix(
+    rownames(counts_raw) %in% dc_flagged,
+    nrow = nrow(counts_raw),
+    ncol = ncol(counts_raw),
+    dimnames = dimnames(counts_raw)
+  )
+
+  consensus_remove <- md_zeroed & dc_flag_matrix
+  restore <- md_zeroed & !dc_flag_matrix
+
+  out <- counts_md
+
+  # Protect detections removed by microDecon alone
+  out[restore] <- counts_raw[restore]
+
+  # Remove only detections supported by both methods
+  out[consensus_remove] <- 0
+
+  out
+}
+
+
+THR_GRID <- sort(
+  unique(
+    round(
+      c(
+        seq(0.01, 0.50, by = 0.01),
+        params$decontam_threshold
+      ),
+      digits = 4
+    )
+  )
+)
+
+flagged_at <- function(th) {
+
+  intersect(
+    names(dc_p)[
+      !is.na(dc_p) &
+        dc_p < th
+    ],
+    clinical_asv
+  )
+}
+
+
+# One copy of each ORIGINAL raw detection carrying its expert classification.
+# Use DetectionKey, not the cleaned Taxon_16S label.
+expert_raw_base <- fate_expert %>%
+  dplyr::select(
+    SampleID,
+    DetectionKey,
+    Expert
+  ) %>%
+  dplyr::distinct()
+
+
+endpoints_at <- function(counts) {
+
+  det <- detect_from_counts(counts) %>%
+    dplyr::mutate(
+      DetectionKey = make_detection_key(
+        Genus,
+        Species
+      )
+    )
+
+  kept <- det %>%
+    dplyr::distinct(
+      SampleID,
+      DetectionKey
+    ) %>%
+    dplyr::mutate(
+      kept = TRUE
+    )
+
+  expert_raw_base %>%
+    dplyr::left_join(
+      kept,
+      by = c(
+        "SampleID",
+        "DetectionKey"
+      )
+    ) %>%
+    dplyr::mutate(
+      removed = is.na(kept)
+    ) %>%
+    dplyr::filter(
+      Expert %in% c(
+        "Pathogen",
+        "Contaminant"
+      )
+    ) %>%
+    dplyr::group_by(
+      Expert
+    ) %>%
+    dplyr::summarise(
+      n = dplyr::n(),
+      removed = sum(removed),
+      pct = 100 * removed / n,
+      .groups = "drop"
+    )
+}
+
+
+threshold_tradeoff <- purrr::map_dfr(
+  THR_GRID,
+  function(th) {
+
+    dc_flagged <- flagged_at(th)
+
+    consensus_counts <-
+      build_consensus_counts(dc_flagged)
+
+    consensus_mask <- md_zeroed &
+      matrix(
+        rownames(counts_raw) %in% dc_flagged,
+        nrow = nrow(counts_raw),
+        ncol = ncol(counts_raw),
+        dimnames = dimnames(counts_raw)
+      )
+
+    endpoints_at(consensus_counts) %>%
+      dplyr::mutate(
+        threshold = th,
+        n_decontam_asv_flagged =
+          length(dc_flagged),
+        n_consensus_asv =
+          sum(rowSums(consensus_mask) > 0),
+        n_consensus_detections =
+          sum(consensus_mask)
+      )
+  }
+)
+
+threshold_tradeoff <- threshold_tradeoff %>%
+  dplyr::mutate(
+    chosen =
+      dplyr::near(
+        threshold,
+        params$decontam_threshold
+      )
+  ) %>%
+  tidyr::pivot_wider(
+    id_cols = c(
+      threshold,
+      n_decontam_asv_flagged,
+      n_consensus_asv,
+      n_consensus_detections,
+      chosen
+    ),
+    names_from = Expert,
+    values_from = c(
+      n,
+      removed,
+      pct
+    )
+  )
+
+tradeoff_points <- purrr::imap_dfr(
+  stage_counts[-1],
+  function(m, nm) {
+
+    endpoints_at(m) %>%
+      dplyr::mutate(
+        Stage = nm
+      )
+  }
+) %>%
+  dplyr::select(
+    Stage,
+    Expert,
+    pct,
+    removed,
+    n
+  ) %>%
+  tidyr::pivot_wider(
+    names_from = Expert,
+    values_from = c(
+      pct,
+      removed,
+      n
+    )
+  )
+
+threshold_tradeoff
+
+names(mono)
+
+mono %>%
+  dplyr::count(call)
+```
+
+## 4.5 Paired effect on diagnostic performance against ePCR
+
+Diagnostic performance is recalculated at every processing stage using the same monomicrobial analysis population and the same ePCR-based call definitions as Table 2. The raw stage is required to reproduce Table 2 exactly.
+
+```{r part4-performance}
+# # Build diagnostic calls from an arbitrary stage-specific detection table
+# stage_calls <- function(det) {
+# 
+#   reference_positive <- mono %>%
+#     dplyr::filter(group_code == "ePCR_pos") %>%
+#     dplyr::select(
+#       SampleID,
+#       Detected_pathogen
+#     )
+# 
+#   recovery <- det %>%
+#     dplyr::inner_join(
+#       reference_positive,
+#       by = "SampleID"
+#     ) %>%
+#     dplyr::rowwise() %>%
+#     dplyr::mutate(
+#       match_level_stage = match_level(
+#         Detected_pathogen,
+#         Genus,
+#         Species
+#       )
+#     ) %>%
+#     dplyr::ungroup() %>%
+#     dplyr::group_by(SampleID) %>%
+#     dplyr::summarise(
+#       recovered = any(
+#         match_level_stage %in% CONCORDANT_LEVELS
+#       ),
+#       .groups = "drop"
+#     )
+# 
+#   richness <- det %>%
+#     dplyr::group_by(SampleID) %>%
+#     dplyr::summarise(
+#       n_taxa_stage = dplyr::n_distinct(
+#         interaction(
+#           Genus,
+#           Species,
+#           drop = TRUE
+#         )
+#       ),
+#       .groups = "drop"
+#     )
+# 
+#   mono %>%
+#     dplyr::select(
+#       SampleID,
+#       sample_label,
+#       group_code,
+#       group_label,
+#       epcr_status,
+#       Detected_pathogen,
+#       present_in_phyloseq
+#     ) %>%
+#     dplyr::left_join(
+#       recovery,
+#       by = "SampleID"
+#     ) %>%
+#     dplyr::left_join(
+#       richness,
+#       by = "SampleID"
+#     ) %>%
+#     dplyr::mutate(
+#       recovered = dplyr::coalesce(recovered, FALSE),
+#       n_taxa_stage = dplyr::coalesce(n_taxa_stage, 0L),
+#       ref_positive = group_code == "ePCR_pos",
+#       call = dplyr::case_when(
+#         group_code == "ePCR_pos" & recovered ~ "TP",
+#         group_code == "ePCR_pos" & !recovered & n_taxa_stage > 0 ~ "FN_discordant",
+#         group_code == "ePCR_pos" & !recovered & n_taxa_stage == 0 ~ "FN_no_detection",
+#         group_code == "ePCR_neg" & n_taxa_stage > 0 ~ "FP",
+#         group_code == "ePCR_neg" & n_taxa_stage == 0 ~ "TN"
+#       ),
+#       test_positive = call %in% c("TP", "FP")
+#     )
+# }
+
+
+# Diagnostic calls at each decontamination stage
+#
+# IMPORTANT:
+# Table 2 uses the FINAL manual specimen-level interpretation.
+# Therefore the decontamination analysis must preserve those
+# finalized concordance decisions when recalculating performance.
+#
+# For ePCR-positive specimens manually classified as TP,
+# a same-genus match is accepted when species-level identification
+# was unresolved/tentative in the ePCR result.
+
+
+manual_tp_ids <- mono %>%
+  dplyr::filter(
+    group_code == "ePCR_pos",
+    manual_call == "TP"
+  ) %>%
+  dplyr::pull(SampleID)
+
+
+stage_calls <- function(det) {
+
+  reference_positive <- mono %>%
+    dplyr::filter(
+      group_code == "ePCR_pos"
+    ) %>%
+    dplyr::select(
+      SampleID,
+      Detected_pathogen
+    )
+
+  # Re-evaluate every retained detection against the ePCR organism
+  recovery <- det %>%
+    dplyr::inner_join(
+      reference_positive,
+      by = "SampleID"
+    ) %>%
+    dplyr::rowwise() %>%
+    dplyr::mutate(
+      match_level_stage = match_level(
+        Detected_pathogen,
+        Genus,
+        Species
+      )
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::group_by(
+      SampleID
+    ) %>%
+    dplyr::summarise(
+
+      # Original predefined automatic concordance
+      strict_recovered = any(
+        match_level_stage %in% CONCORDANT_LEVELS
+      ),
+
+      # Same-genus detection present
+      genus_recovered = any(
+        match_level_stage == "genus_discordant"
+      ),
+
+      .groups = "drop"
+    ) %>%
+
+    dplyr::mutate(
+
+      # Manual Table-2 adjudication is authoritative.
+      #
+      # For specimens manually accepted as TP, retain the
+      # same-genus acceptance used during specimen-level review.
+      recovered = dplyr::case_when(
+
+  # Specimens accepted as TP in the finalized manual Table 2
+  # remain positive only while a concordant/same-genus supporting
+  # detection remains after processing.
+  SampleID %in% manual_tp_ids ~
+    strict_recovered | genus_recovered,
+
+  # Specimens manually adjudicated as FN must not be upgraded
+  # again by the automatic matcher.
+  TRUE ~
+    FALSE
+)
+    )
+
+
+  richness <- det %>%
+    dplyr::group_by(
+      SampleID
+    ) %>%
+    dplyr::summarise(
+      n_taxa_stage = dplyr::n_distinct(
+        interaction(
+          Genus,
+          Species,
+          drop = TRUE
+        )
+      ),
+      .groups = "drop"
+    )
+
+
+  mono %>%
+    dplyr::select(
+      SampleID,
+      sample_label,
+      group_code,
+      group_label,
+      epcr_status,
+      Detected_pathogen,
+      present_in_phyloseq,
+      manual_call
+    ) %>%
+
+    dplyr::left_join(
+      recovery %>%
+        dplyr::select(
+          SampleID,
+          recovered
+        ),
+      by = "SampleID"
+    ) %>%
+
+    dplyr::left_join(
+      richness,
+      by = "SampleID"
+    ) %>%
+
+    dplyr::mutate(
+
+      recovered =
+        dplyr::coalesce(
+          recovered,
+          FALSE
+        ),
+
+      n_taxa_stage =
+        dplyr::coalesce(
+          n_taxa_stage,
+          0L
+        ),
+
+      ref_positive =
+        group_code == "ePCR_pos",
+
+      call =
+        dplyr::case_when(
+
+          group_code == "ePCR_pos" &
+            recovered ~
+            "TP",
+
+          group_code == "ePCR_pos" &
+            !recovered &
+            n_taxa_stage > 0 ~
+            "FN_discordant",
+
+          group_code == "ePCR_pos" &
+            !recovered &
+            n_taxa_stage == 0 ~
+            "FN_no_detection",
+
+          group_code == "ePCR_neg" &
+            n_taxa_stage > 0 ~
+            "FP",
+
+          group_code == "ePCR_neg" &
+            n_taxa_stage == 0 ~
+            "TN",
+
+          TRUE ~
+            NA_character_
+        ),
+
+      test_positive =
+        call %in% c(
+          "TP",
+          "FP"
+        )
+    )
+}
+
+
+calls_by_stage <- purrr::map(
+  stage_counts,
+  ~ stage_calls(detect_from_counts(.x))
+)
+
+
+# Stage-specific confusion matrices and exact performance estimates
+part4_score_stage <- function(calls, stage_name) {
+
+  tp <- sum(calls$call == "TP")
+  fn <- sum(stringr::str_starts(calls$call, "FN"))
+  tn <- sum(calls$call == "TN")
+  fp <- sum(calls$call == "FP")
+
+  sens_ci <- prop_ci(tp, tp + fn)
+  spec_ci <- prop_ci(tn, tn + fp)
+
+  dplyr::bind_rows(
+    tibble::tibble(
+      Stage = stage_name,
+      metric = "Sensitivity",
+      numerator = tp,
+      denominator = tp + fn,
+      estimate = sens_ci$est,
+      lower = sens_ci$lo,
+      upper = sens_ci$hi,
+      label = sens_ci$label
+    ),
+    tibble::tibble(
+      Stage = stage_name,
+      metric = "Specificity",
+      numerator = tn,
+      denominator = tn + fp,
+      estimate = spec_ci$est,
+      lower = spec_ci$lo,
+      upper = spec_ci$hi,
+      label = spec_ci$label
+    )
+  )
+}
+
+perf_by_stage <- purrr::imap_dfr(
+  calls_by_stage,
+  part4_score_stage
+) %>%
+  dplyr::mutate(
+    Stage = factor(Stage, levels = STAGE_LEVELS),
+    metric = factor(metric, levels = c("Sensitivity", "Specificity")),
+    count = sprintf("%d/%d", numerator, denominator)
+  )
+
+confusion_by_stage <- purrr::imap_dfr(
+  calls_by_stage,
+  function(calls, stage_name) {
+    tibble::tibble(
+      Stage = stage_name,
+      TP = sum(calls$call == "TP"),
+      FN = sum(stringr::str_starts(calls$call, "FN")),
+      TN = sum(calls$call == "TN"),
+      FP = sum(calls$call == "FP")
+    )
+  }
+) %>%
+  dplyr::mutate(
+    Stage = factor(Stage, levels = STAGE_LEVELS)
+  )
+
+# Raw stage MUST reproduce Table 2 exactly.
+raw_conf <- confusion_by_stage %>%
+  dplyr::filter(Stage == "Raw")
+
+# HARD GUARD:
+# Raw stage must reproduce FINAL manual Table 2 exactly
+stopifnot(
+  nrow(raw_conf) == 1,
+
+  raw_conf$TP == 114,
+  raw_conf$FN == 20,
+  raw_conf$TN == 40,
+  raw_conf$FP == 44
+)
+
+
+# if (
+#   nrow(raw_conf) != 1 ||
+#     raw_conf$TP != TP ||
+#     raw_conf$FN != FN ||
+#     raw_conf$TN != TN ||
+#     raw_conf$FP != FP
+# ) {
+#   stop(
+#     sprintf(
+#       paste0(
+#         "Section 4 raw diagnostic calls do not reproduce Table 2. ",
+#         "Section 4 = %d/%d/%d/%d vs Table 2 = %d/%d/%d/%d ",
+#         "(TP/FN/TN/FP)."
+#       ),
+#       raw_conf$TP,
+#       raw_conf$FN,
+#       raw_conf$TN,
+#       raw_conf$FP,
+#       TP,
+#       FN,
+#       TN,
+#       FP
+#     )
+#   )
+# }
+
+
+# Paired change relative to raw
+paired_change <- function(
+  before,
+  after,
+  arm = c("positive", "negative")
+) {
+
+  arm <- match.arg(arm)
+
+  b <- before %>%
+    dplyr::select(
+      SampleID,
+      ref_positive,
+      before = test_positive
+    )
+
+  a <- after %>%
+    dplyr::select(
+      SampleID,
+      after = test_positive
+    )
+
+  pair <- dplyr::inner_join(
+    b,
+    a,
+    by = "SampleID"
+  ) %>%
+    dplyr::filter(
+      ref_positive == (arm == "positive")
+    ) %>%
+    dplyr::mutate(
+      hit_before = if (arm == "positive") before else !before,
+      hit_after = if (arm == "positive") after else !after
+    )
+
+  n_lost <- sum(pair$hit_before & !pair$hit_after)
+  n_gained <- sum(!pair$hit_before & pair$hit_after)
+  n_pairs <- nrow(pair)
+
+  if (n_pairs == 0) {
+    return(
+      tibble::tibble(
+        metric = if (arm == "positive") "Sensitivity" else "Specificity",
+        n_pairs = 0L,
+        before = NA_real_,
+        after = NA_real_,
+        lost = NA_integer_,
+        gained = NA_integer_,
+        diff = NA_real_,
+        diff_lo = NA_real_,
+        diff_hi = NA_real_,
+        mcnemar_p = NA_real_
+      )
+    )
+  }
+
+  ci <- PropCIs::scoreci.mp(
+    b = n_lost,
+    c = n_gained,
+    n = n_pairs,
+    conf.level = 0.95
+  )$conf.int
+
+  tibble::tibble(
+    metric = if (arm == "positive") "Sensitivity" else "Specificity",
+    n_pairs = n_pairs,
+    before = 100 * mean(pair$hit_before),
+    after = 100 * mean(pair$hit_after),
+    lost = n_lost,
+    gained = n_gained,
+    diff = 100 * (mean(pair$hit_after) - mean(pair$hit_before)),
+    diff_lo = 100 * min(ci),
+    diff_hi = 100 * max(ci),
+    mcnemar_p = if (n_lost + n_gained > 0) {
+      stats::binom.test(
+        n_gained,
+        n_lost + n_gained,
+        p = 0.5
+      )$p.value
+    } else {
+      NA_real_
+    }
+  )
+}
+
+perf_paired_all <- purrr::map_dfr(
+  setdiff(STAGE_LEVELS, "Raw"),
+  function(s) {
+    dplyr::bind_rows(
+      paired_change(
+        calls_by_stage[["Raw"]],
+        calls_by_stage[[s]],
+        "positive"
+      ),
+      paired_change(
+        calls_by_stage[["Raw"]],
+        calls_by_stage[[s]],
+        "negative"
+      )
+    ) %>%
+      dplyr::mutate(
+        Stage = factor(s, levels = STAGE_LEVELS),
+        .before = 1
+      )
+  }
+)
+
+perf_paired <- perf_paired_all %>%
+  dplyr::filter(Stage == STAGE_FINAL)
+
+# Sensitivity analysis restricted to specimens whose abundance profile actually
+# changed after microDecon.
+corrected_ids <- names(md_corrected)[md_corrected]
+
+perf_paired_corrected <- dplyr::bind_rows(
+  paired_change(
+    calls_by_stage[["Raw"]] %>%
+      dplyr::filter(SampleID %in% corrected_ids),
+    calls_by_stage[[STAGE_FINAL]] %>%
+      dplyr::filter(SampleID %in% corrected_ids),
+    "positive"
+  ),
+  paired_change(
+    calls_by_stage[["Raw"]] %>%
+      dplyr::filter(SampleID %in% corrected_ids),
+    calls_by_stage[[STAGE_FINAL]] %>%
+      dplyr::filter(SampleID %in% corrected_ids),
+    "negative"
+  )
+)
+
+discordant_specimens <- dplyr::inner_join(
+  calls_by_stage[["Raw"]] %>%
+    dplyr::select(
+      SampleID,
+      sample_label,
+      group_code,
+      epcr_status,
+      Detected_pathogen,
+      before = test_positive
+    ),
+  calls_by_stage[[STAGE_FINAL]] %>%
+    dplyr::select(
+      SampleID,
+      after = test_positive
+    ),
+  by = "SampleID"
+) %>%
+  dplyr::filter(before != after) %>%
+  dplyr::mutate(
+    change = dplyr::case_when(
+      epcr_status == "positive" & before & !after ~ "TP -> FN",
+      epcr_status == "positive" & !before & after ~ "FN -> TP",
+      epcr_status == "negative" & before & !after ~ "FP -> TN",
+      epcr_status == "negative" & !before & after ~ "TN -> FP",
+      TRUE ~ "other"
+    )
+  )
+
+print(perf_by_stage)
+print(perf_paired_all)
+
+calls_by_stage[["Raw"]] %>%
+  dplyr::count(call)
+
+calls_by_stage[["Raw"]] %>%
+  dplyr::filter(
+    group_code == "ePCR_pos",
+    manual_call == "FN",
+    call == "TP"
+  ) %>%
+  dplyr::select(
+    SampleID,
+    sample_label,
+    Detected_pathogen,
+    manual_call,
+    call
+  )
+```
+
+## 4.6 Table 3. Diagnostic consequences of computational decontamination in the 16S workflow
+
+```{r part4-table3}
+NA_DASH <- "—"
+
+from_removal <- function(stage, column) {
+  r <- removal_summary %>%
+    dplyr::filter(as.character(Stage) == stage)
+
+  if (nrow(r) != 1 || !column %in% names(r)) return(NA)
+  r[[column]][1]
+}
+
+from_endpoint <- function(stage, endpoint) {
+  r <- expert_endpoints %>%
+    dplyr::filter(
+      as.character(Stage) == stage,
+      Endpoint == endpoint
+    )
+
+  if (nrow(r) != 1) return(NA_DASH)
+
+  sprintf(
+    "%s (%.1f%%, 95%% CI %.1f–%.1f)",
+    r$count,
+    r$estimate,
+    r$lower,
+    r$upper
+  )
+}
+
+from_perf <- function(stage, metric_name) {
+  r <- perf_by_stage %>%
+    dplyr::filter(
+      as.character(Stage) == stage,
+      as.character(metric) == metric_name
+    )
+
+  if (nrow(r) != 1) return(NA_DASH)
+
+  sprintf(
+    "%s (%.1f%%, 95%% CI %.1f–%.1f)",
+    r$count,
+    r$estimate,
+    r$lower,
+    r$upper
+  )
+}
+
+from_paired <- function(stage, metric_name) {
+  perf_paired_all %>%
+    dplyr::filter(
+      as.character(Stage) == stage,
+      metric == metric_name
+    )
+}
+
+fmt_diff <- function(stage, metric_name) {
+  if (stage == "Raw") return("reference")
+
+  r <- from_paired(stage, metric_name)
+  if (nrow(r) != 1) return(NA_DASH)
+
+  sprintf(
+    "%+.1f (%+.1f to %+.1f)",
+    r$diff,
+    r$diff_lo,
+    r$diff_hi
+  )
+}
+
+fmt_mcnemar <- function(stage) {
+  if (stage == "Raw") return(NA_DASH)
+
+  sens <- from_paired(stage, "Sensitivity")
+  spec <- from_paired(stage, "Specificity")
+
+  sens_txt <- if (nrow(sens) != 1 || is.na(sens$mcnemar_p)) {
+    "sensitivity: no discordant pairs"
+  } else {
+    paste0(
+      "sensitivity: ",
+      format.pval(sens$mcnemar_p, digits = 3, eps = 0.001)
+    )
+  }
+
+  spec_txt <- if (nrow(spec) != 1 || is.na(spec$mcnemar_p)) {
+    "specificity: no discordant pairs"
+  } else {
+    paste0(
+      "specificity: ",
+      format.pval(spec$mcnemar_p, digits = 3, eps = 0.001)
+    )
+  }
+
+  paste(sens_txt, spec_txt, sep = "; ")
+}
+
+table3_row <- function(block, row, FUN) {
+  tibble::tibble(
+    Block = block,
+    Row = row,
+    Stage = STAGE_LEVELS,
+    value = vapply(
+      STAGE_LEVELS,
+      FUN,
+      character(1),
+      USE.NAMES = FALSE
+    )
+  )
+}
+
+table3 <- dplyr::bind_rows(
+
+  table3_row(
+    "Effect on 16S detections",
+    "Detections reported, n",
+    function(s) {
+      format(
+        sum(as.character(detections_stage$Stage) == s),
+        big.mark = ","
+      )
+    }
+  ),
+
+  table3_row(
+    "Effect on 16S detections",
+    "Detections removed, n (%)",
+    function(s) {
+      if (s == "Raw") return(NA_DASH)
+      sprintf(
+        "%d (%.1f)",
+        from_removal(s, "n_removed"),
+        from_removal(s, "pct_removed")
+      )
+    }
+  ),
+
+  table3_row(
+    "Effect on 16S detections",
+    "Specimens with >=1 detection removed, n (%)",
+    function(s) {
+      if (s == "Raw") return(NA_DASH)
+      n_aff <- from_removal(s, "n_specimens_affected")
+      sprintf(
+        "%d (%.1f)",
+        n_aff,
+        100 * n_aff / length(sample_ids)
+      )
+    }
+  ),
+
+  table3_row(
+  "Effect on 16S detections",
+  "Reads removed among affected specimens, median % (IQR)",
+  function(s) {
+
+    if (s == "Raw") {
+      return(NA_DASH)
+    }
+
+    v <- read_loss_stage %>%
+      dplyr::filter(
+        Stage == s,
+        pct_lost > 0
+      ) %>%
+      dplyr::pull(
+        pct_lost
+      )
+
+    if (!length(v)) {
+      return(NA_DASH)
+    }
+
+    sprintf(
+      "%.1f (%.1f–%.1f)",
+      stats::median(v),
+      stats::quantile(v, 0.25),
+      stats::quantile(v, 0.75)
+    )
+  }
+),
+
+  table3_row(
+    "Clinical relevance of removed detections",
+    "Expert-classified likely contaminant removed, n/N (%, 95% CI)",
+    function(s) {
+      if (s == "Raw") return(NA_DASH)
+      from_endpoint(s, "Expert-classified likely contaminant removed")
+    }
+  ),
+
+  table3_row(
+    "Clinical relevance of removed detections",
+    "Pathogen loss, n/N (%, 95% CI)",
+    function(s) {
+      if (s == "Raw") return(NA_DASH)
+      from_endpoint(s, "Pathogen loss")
+    }
+  ),
+
+  table3_row(
+    "Clinical relevance of removed detections",
+    "Unresolved/unadjudicated removed detections, n",
+    function(s) {
+      if (s == "Raw") return(NA_DASH)
+
+      x <- unresolved_removed %>%
+        dplyr::filter(as.character(Stage) == s) %>%
+        dplyr::pull(n_unresolved_unadjudicated)
+
+      as.character(if (length(x) == 1) x else 0L)
+    }
+  ),
+
+  table3_row(
+    "Diagnostic performance against ePCR",
+    "Sensitivity, n/N (%, 95% CI)",
+    function(s) from_perf(s, "Sensitivity")
+  ),
+
+  table3_row(
+    "Diagnostic performance against ePCR",
+    "Specificity, n/N (%, 95% CI)",
+    function(s) from_perf(s, "Specificity")
+  ),
+
+  table3_row(
+    "Diagnostic performance against ePCR",
+    "Change in sensitivity, percentage points (95% CI)",
+    function(s) fmt_diff(s, "Sensitivity")
+  ),
+
+  table3_row(
+    "Diagnostic performance against ePCR",
+    "Change in specificity, percentage points (95% CI)",
+    function(s) fmt_diff(s, "Specificity")
+  ),
+
+  table3_row(
+    "Paired diagnostic changes",
+    "TP -> FN, n",
+    function(s) {
+      if (s == "Raw") return(NA_DASH)
+      r <- from_paired(s, "Sensitivity")
+      if (nrow(r) == 1) as.character(r$lost) else NA_DASH
+    }
+  ),
+
+  table3_row(
+    "Paired diagnostic changes",
+    "FP -> TN, n",
+    function(s) {
+      if (s == "Raw") return(NA_DASH)
+      r <- from_paired(s, "Specificity")
+      if (nrow(r) == 1) as.character(r$gained) else NA_DASH
+    }
+  ),
+
+  table3_row(
+    "Paired diagnostic changes",
+    "Exact McNemar P value where applicable",
+    fmt_mcnemar
+  )
+) %>%
+  dplyr::mutate(
+    Block = factor(
+      Block,
+      levels = c(
+        "Effect on 16S detections",
+        "Clinical relevance of removed detections",
+        "Diagnostic performance against ePCR",
+        "Paired diagnostic changes"
+      )
+    ),
+    Stage = factor(Stage, levels = STAGE_LEVELS)
+  )
+
+table3_wide <- table3 %>%
+  tidyr::pivot_wider(
+    names_from = Stage,
+    values_from = value
+  ) %>%
+  dplyr::select(
+    Block,
+    Row,
+    dplyr::all_of(STAGE_LEVELS)
+  )
+
+table3_gt <- table3_wide %>%
+  gt::gt(
+    groupname_col = "Block",
+    rowname_col = "Row"
+  ) %>%
+  gt::tab_header(
+    title = gt::md(
+      "**Table 3. Diagnostic consequences of computational decontamination in the 16S workflow**"
+    ),
+    subtitle = gt::md(
+      sprintf(
+        paste0(
+          "Final pipeline: microDecon abundance correction followed by removal of ASVs ",
+          "supported as contaminants by both microDecon and decontam. Reporting thresholds: ",
+          "%d reads and %.2f%% relative abundance."
+        ),
+        params$min_reads_taxon,
+        ifelse(params$min_reads_taxon == 1, "read", "reads"),
+        params$min_relab_pct
+      )
+    )
+  ) %>%
+  gt::tab_footnote(
+    footnote = paste0(
+      "A detection is one specimen x taxon result passing both reporting thresholds. ",
+      "Detections removed are defined relative to the raw reported-detection set; ",
+      "detections newly crossing the reporting threshold after processing are shown in Figure 4A."
+    ),
+    locations = gt::cells_row_groups(
+      groups = "Effect on 16S detections"
+    )
+  ) %>%
+  gt::tab_footnote(
+    footnote = paste0(
+      "Expert adjudication is used only as a clinical benchmark for removed detections. ",
+      "Known/likely pathogens are grouped as pathogen and likely contaminants as contaminant. ",
+      "Unresolved and unadjudicated detections are excluded from those two proportions and ",
+      "counted separately. Intervals are exact binomial 95% CIs."
+    ),
+    locations = gt::cells_row_groups(
+      groups = "Clinical relevance of removed detections"
+    )
+  ) %>%
+  gt::tab_footnote(
+    footnote = paste0(
+      "Diagnostic performance is evaluated separately against ePCR using the same ",
+      "monomicrobial analysis population and call definitions as Table 2. Changes are paired ",
+      "percentage-point differences with Tango score 95% CIs."
+    ),
+    locations = gt::cells_row_groups(
+      groups = "Diagnostic performance against ePCR"
+    )
+  ) %>%
+  gt::tab_footnote(
+    footnote = paste0(
+      "TP -> FN is loss of a previously recovered ePCR-positive specimen. ",
+      "FP -> TN is correction of a previously positive 16S call among ePCR-negative specimens. ",
+      "Exact McNemar tests use the corresponding paired discordant counts."
+    ),
+    locations = gt::cells_row_groups(
+      groups = "Paired diagnostic changes"
+    )
+  ) %>%
+  gt::cols_align(
+    align = "left",
+    columns = "Row"
+  ) %>%
+  gt::cols_align(
+    align = "center",
+    columns = dplyr::all_of(STAGE_LEVELS)
+  ) %>%
+  gt::tab_options(
+    table.font.size = gt::pct(85),
+    data_row.padding = gt::px(2)
+  )
+
+table3_gt
+
+
+# Table 3 — CMI submission exports
+Table3_notes <- tibble::tibble(
+  Item = c(
+    "Title",
+    "Subtitle",
+    "Footnote 1",
+    "Footnote 2",
+    "Footnote 3",
+    "Footnote 4",
+    "Abbreviations"
+  ),
+  Text = c(
+    "Table 3. Diagnostic consequences of computational decontamination in the 16S workflow",
+
+    sprintf(
+      paste0(
+        "Final pipeline: microDecon abundance correction followed by removal of ASVs ",
+        "supported as contaminants by both microDecon and decontam. Reporting thresholds: ",
+        "%d %s and %.2f%% relative abundance."
+      ),
+      params$min_reads_taxon,
+      ifelse(params$min_reads_taxon == 1, "read", "reads"),
+      params$min_relab_pct
+    ),
+
+    paste0(
+      "A detection is one specimen × taxon result passing both reporting thresholds. ",
+      "Detections removed are defined relative to the raw reported-detection set; ",
+      "detections newly crossing the reporting threshold after processing are shown in Figure 4A."
+    ),
+
+    paste0(
+      "Expert adjudication is used only as a clinical benchmark for removed detections. ",
+      "Known/likely pathogens are grouped as pathogen and likely contaminants as contaminant. ",
+      "Unresolved and unadjudicated detections are excluded from those two proportions and ",
+      "counted separately. Intervals are exact binomial 95% CIs."
+    ),
+
+    paste0(
+      "Diagnostic performance is evaluated separately against ePCR using the same ",
+      "monomicrobial analysis population and call definitions as Table 2. Changes are paired ",
+      "percentage-point differences with Tango score 95% CIs."
+    ),
+
+    paste0(
+      "TP → FN is loss of a previously recovered ePCR-positive specimen. ",
+      "FP → TN is correction of a previously positive 16S call among ePCR-negative specimens. ",
+      "Exact McNemar tests use the corresponding paired discordant counts."
+    ),
+
+    paste0(
+      "CI, confidence interval; ePCR, eubacterial PCR; ",
+      "TP, true positive; FN, false negative; ",
+      "FP, false positive; TN, true negative; ASV, amplicon sequence variant."
+    )
+  )
+)
+
+writexl::write_xlsx(
+  list(
+    `Table 3` = table3_wide,
+    `Caption and notes` = Table3_notes
+  ),
+  file.path(
+    dir_cmi_main,
+    "Table3_decontamination.xlsx"
+  )
+)
+
+writexl::write_xlsx(
+  list(
+    Table3 = table3_wide,
+    microDecon_run_summary = microdecon_run_summary,
+    Blank_definition_audit = blank_definition_audit,
+    Removal_by_stage = removal_summary,
+    Detection_fate = detection_fate,
+    Detection_gained = detection_gained,
+    ASV_decisions = asv_decisions,
+    Read_loss_specimen = read_loss_stage,
+    Expert_crosstab = expert_crosstab,
+    Expert_endpoints = expert_endpoints,
+    Pathogens_removed = pathogens_lost,
+    Expert_unmatched = expert_unmatched,
+    Threshold_tradeoff = threshold_tradeoff,
+    Performance_by_stage = perf_by_stage,
+    Confusion_by_stage = confusion_by_stage,
+    Paired_change = perf_paired_all,
+    Paired_corrected = perf_paired_corrected,
+    Discordant_specimens = discordant_specimens
+  ),
+  file.path(
+    dir_cmi_source,
+    "Table3_decontamination_source_data.xlsx"
+  )
+)
+
+gt::gtsave(
+  table3_gt,
+  filename = "Table3_decontamination.pdf",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  table3_gt,
+  filename = "Table3_decontamination.png",
+  path = dir_cmi_review,
+  zoom = 3,
+  expand = 5
+)
+
+# writexl::write_xlsx(
+#   list(
+#     Table3 = table3_wide,
+#     microDecon_run_summary = microdecon_run_summary,
+#     Blank_definition_audit = blank_definition_audit,
+#     Removal_by_stage = removal_summary,
+#     Detection_fate = detection_fate,
+#     Detection_gained = detection_gained,
+#     ASV_decisions = asv_decisions,
+#     Read_loss_specimen = read_loss_stage,
+#     Expert_crosstab = expert_crosstab,
+#     Expert_endpoints = expert_endpoints,
+#     Pathogens_removed = pathogens_lost,
+#     Expert_unmatched = expert_unmatched,
+#     Threshold_tradeoff = threshold_tradeoff,
+#     Performance_by_stage = perf_by_stage,
+#     Confusion_by_stage = confusion_by_stage,
+#     Paired_change = perf_paired_all,
+#     Paired_corrected = perf_paired_corrected,
+#     Discordant_specimens = discordant_specimens
+#   ),
+#   file.path(
+#     dir_tab,
+#     "Table3_decontamination_source_data.xlsx"
+#   )
+# )
+# 
+# gt::gtsave(
+#   table3_gt,
+#   filename =
+#     "Table3_decontamination_source_data.png",
+#   path =
+#     dir_fig,
+#   zoom =
+#     3,
+#   expand =
+#     5
+# )
+```
+
+## 4.7 Figure 4
+
+```{r part4-figure4-setup}
+FIG3_W_MM <- 180
+FIG3_H_AB <- 52
+FIG3_H_C <- 50
+FIG3_H_MAX <- 240
+FIG3_DPI <- 600
+FIG3_TAG_MM <- 6.5
+
+# Reuse the visual language of Figure 2.
+theme_fig3 <- function() {
+  theme_fig2() +
+    ggplot2::theme(
+      plot.margin = grid::unit(
+        c(1.5, 1.5, 0.5, FIG3_TAG_MM),
+        "mm"
+      ),
+      plot.title.position = "plot"
+    )
+}
+```
+
+### Figure 4A — Computational effect on 16S detections
+
+```{r part4-figure3a}
+figA_dat <- detection_fate %>%
+  dplyr::group_by(Stage) %>%
+  dplyr::summarise(
+    Retained = sum(!removed),
+    Removed = sum(removed),
+    .groups = "drop"
+  ) %>%
+  dplyr::left_join(
+    detection_gained,
+    by = "Stage"
+  ) %>%
+  dplyr::mutate(
+    `Crossed threshold` = dplyr::coalesce(n_gained, 0L)
+  ) %>%
+  dplyr::select(
+    -n_gained
+  ) %>%
+  tidyr::pivot_longer(
+    c(Retained, Removed, `Crossed threshold`),
+    names_to = "Fate",
+    values_to = "n"
+  ) %>%
+  dplyr::mutate(
+    Stage = factor(
+      as.character(Stage),
+      levels = processed_stages
+    ),
+    Fate = factor(
+      Fate,
+      levels = c(
+        "Retained",
+        "Removed",
+        "Crossed threshold"
+      )
+    )
+  )
+
+FIG3_FATE <- c(
+  "Retained" = BLUE_M,
+  "Removed" = RED,
+  "Crossed threshold" = AMBER
+)
+
+n_dc_unclassifiable <- length(decontam_untestable_clinical)
+y_annot <- max(figA_dat$n, na.rm = TRUE) * 1.10
+
+p_fig4a <- ggplot2::ggplot(
+  figA_dat,
+  ggplot2::aes(
+    x = Stage,
+    y = n,
+    fill = Fate
+  )
+) +
+  ggplot2::geom_col(
+    position = ggplot2::position_dodge(width = 0.75),
+    width = 0.68,
+    colour = "white",
+    linewidth = 0.2
+  ) +
+  ggplot2::geom_text(
+    ggplot2::aes(label = n),
+    position = ggplot2::position_dodge(width = 0.75),
+    vjust = -0.35,
+    size = pt_mm(PT_SMALL),
+    colour = "#1A1A1A"
+  ) +
+  ggplot2::annotate(
+    "text",
+    x = 2,
+    y = y_annot,
+    label = sprintf(
+      "%d ASVs unclassifiable by decontam",
+      n_dc_unclassifiable
+    ),
+    size = pt_mm(PT_SMALL),
+    colour = GREY_NA,
+    vjust = 0
+  ) +
+  ggplot2::scale_fill_manual(
+    values = FIG3_FATE,
+    drop = FALSE
+  ) +
+  ggplot2::scale_y_continuous(
+    expand = ggplot2::expansion(
+      mult = c(0, 0.22)
+    )
+  ) +
+  ggplot2::labs(
+    title = "Computational effect on 16S detections",
+    x = NULL,
+    y = "Detections, n",
+    fill = NULL
+  ) +
+  theme_fig3() +
+  ggplot2::theme(
+    legend.position = "bottom",
+    legend.justification = "left",
+    axis.line.x = ggplot2::element_blank(),
+    axis.ticks.x = ggplot2::element_blank()
+  )
+
+p_fig4a
+
+
+```
+
+### Figure 4B — Clinical relevance of removed detections
+
+```{r part4-figure3b}
+figB_dat <- expert_endpoints %>%
+  dplyr::mutate(
+    Stage = factor(
+      as.character(Stage),
+      levels = processed_stages
+    ),
+    Endpoint = factor(
+      Endpoint,
+      levels = c(
+        "Expert-classified likely contaminant removed",
+        "Pathogen loss"
+      )
+    )
+  )
+
+FIG3_ENDPOINT <- c(
+  "Expert-classified likely contaminant removed" = BLUE_D,
+  "Pathogen loss" = RED
+)
+
+p_fig4b <- ggplot2::ggplot(
+  figB_dat,
+  ggplot2::aes(
+    x = estimate,
+    y = Stage,
+    colour = Endpoint
+  )
+) +
+  ggplot2::geom_linerange(
+    ggplot2::aes(
+      xmin = lower,
+      xmax = upper
+    ),
+    linewidth = 0.55,
+    position = ggplot2::position_dodge(width = 0.42)
+  ) +
+  ggplot2::geom_point(
+    size = 1.9,
+    position = ggplot2::position_dodge(width = 0.42)
+  ) +
+  ggplot2::geom_text(
+    ggplot2::aes(
+      x = upper,
+      label = count
+    ),
+    hjust = -0.15,
+    position = ggplot2::position_dodge(width = 0.42),
+    size = pt_mm(PT_SMALL),
+    show.legend = FALSE
+  ) +
+  ggplot2::scale_colour_manual(
+    values = FIG3_ENDPOINT,
+    drop = FALSE
+  ) +
+  ggplot2::scale_x_continuous(
+    breaks = seq(0, 100, 25),
+    expand = ggplot2::expansion(mult = c(0, 0.10))
+  ) +
+  ggplot2::coord_cartesian(
+    xlim = c(0, 100),
+    clip = "off"
+  ) +
+  ggplot2::labs(
+    title = "Clinical relevance of removed detections",
+    x = "Removed within expert class (%, 95% CI)",
+    y = NULL,
+    colour = NULL
+  ) +
+  theme_fig3() +
+  ggplot2::theme(
+    legend.position = "bottom",
+    legend.justification = "left",
+    axis.line.y = ggplot2::element_blank(),
+    axis.ticks.y = ggplot2::element_blank(),
+    plot.margin = grid::unit(
+      c(1.5, 12, 0.5, FIG3_TAG_MM),
+      "mm"
+    )
+  )
+
+p_fig4b
+```
+
+### Figure S4 — decontam threshold trade-off
+
+```{r part4-figureS-tradeoff}
+figS_curve <- threshold_tradeoff %>%
+  dplyr::transmute(
+    threshold,
+    chosen,
+    clearance = pct_Contaminant,
+    loss = pct_Pathogen
+  )
+
+figS_points <- tradeoff_points %>%
+  dplyr::transmute(
+    Stage = factor(Stage, levels = processed_stages),
+    clearance = pct_Contaminant,
+    loss = pct_Pathogen
+  ) %>%
+  dplyr::filter(
+    Stage != "decontam"
+  )
+
+p_figS_tradeoff <- ggplot2::ggplot(
+  figS_curve,
+  ggplot2::aes(
+    x = clearance,
+    y = loss
+  )
+) +
+  ggplot2::geom_path(
+    colour = BLUE_M,
+    linewidth = 0.4
+  ) +
+  ggplot2::geom_point(
+    colour = BLUE_M,
+    size = 0.8
+  ) +
+  ggplot2::geom_point(
+    data = dplyr::filter(figS_curve, chosen),
+    colour = BLUE_D,
+    size = 2.1
+  ) +
+  ggplot2::geom_text(
+    data = dplyr::filter(figS_curve, chosen),
+    ggplot2::aes(
+      label = sprintf(
+        "threshold %.2f",
+        threshold
+      )
+    ),
+    hjust = -0.15,
+    vjust = 1.4,
+    size = pt_mm(PT_SMALL),
+    colour = BLUE_D
+  ) +
+  ggplot2::geom_point(
+    data = figS_points,
+    ggplot2::aes(shape = Stage),
+    size = 1.9,
+    colour = RED
+  ) +
+  ggplot2::geom_text(
+  data = figS_points,
+  ggplot2::aes(label = Stage),
+  hjust = 1.1,
+  vjust = -0.7,
+  size = pt_mm(PT_SMALL),
+  colour = RED
+) +
+  ggplot2::labs(
+    title = "Trade-off between removal of expert-classified likely contaminants\nand pathogen loss across decontam thresholds",
+    x = "Expert-classified likely contaminant detections removed (%)",
+    y = "Adjudicated pathogen detections removed (%)"
+  ) +
+  theme_fig3() +
+  ggplot2::theme(
+    legend.position = "none"
+  )
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "FigureS4_decontam_threshold_tradeoff.pdf"
+  ),
+  p_figS_tradeoff,
+  width = 96,
+  height = 75,
+  units = "mm",
+  device = grDevices::cairo_pdf
+)
+
+p_figS_tradeoff
+
+ggplot2::ggsave(
+  filename = file.path(
+    dir_fig,
+    "FigureS4_decontam_threshold_tradeoff.png"
+  ),
+  plot = p_figS_tradeoff,
+  width = 120,
+  height = 75,
+  units = "mm",
+  dpi = 600,
+  bg = "white"
+)
+
+```
+
+### Figure 4C — Diagnostic consequences against ePCR
+
+```{r part4-figure3c}
+figC_dat <- perf_by_stage %>%
+  dplyr::mutate(
+    Stage_chr = as.character(Stage),
+    Stage = factor(
+      as.character(Stage),
+      levels = rev(STAGE_LEVELS)
+    )
+  )
+
+figC_change <- perf_paired_all %>%
+  dplyr::transmute(
+    Stage = as.character(Stage),
+    metric = factor(
+      metric,
+      levels = c("Sensitivity", "Specificity")
+    ),
+    change_label = dplyr::if_else(
+      lost + gained == 0,
+      sprintf(
+        "Δ %+.1f pp; no paired call changed",
+        diff
+      ),
+      sprintf(
+        "Δ %+.1f pp (%+.1f to %+.1f)",
+        diff,
+        diff_lo,
+        diff_hi
+      )
+    )
+  )
+
+figC_dat <- figC_dat %>%
+  dplyr::left_join(
+    figC_change,
+    by = c(
+      "Stage_chr" = "Stage",
+      "metric" = "metric"
+    )
+  ) %>%
+  dplyr::mutate(
+    change_label = dplyr::if_else(
+      Stage_chr == "Raw",
+      "baseline",
+      change_label
+    )
+  )
+
+
+
+# Figure 4C — separate Sensitivity and Specificity panels
+
+figC_sens <- figC_dat %>%
+  dplyr::filter(metric == "Sensitivity")
+
+figC_spec <- figC_dat %>%
+  dplyr::filter(metric == "Specificity")
+
+# Sensitivity
+p_fig4c_sens <- ggplot2::ggplot(
+  figC_sens,
+  ggplot2::aes(
+    x = estimate,
+    y = Stage
+  )
+) +
+  ggplot2::geom_linerange(
+    ggplot2::aes(
+      xmin = lower,
+      xmax = upper
+    ),
+    linewidth = 0.45,
+    colour = "#1A1A1A"
+  ) +
+  ggplot2::geom_point(
+    ggplot2::aes(
+      colour = Stage_chr == "Raw"
+    ),
+    size = 1.9
+  ) +
+  ggplot2::geom_text(
+    ggplot2::aes(
+      x = pmin(upper + 1.5, 97),
+      label = count
+    ),
+    hjust = 0,
+    size = pt_mm(PT_SMALL),
+    colour = "#1A1A1A"
+  ) +
+  ggplot2::scale_colour_manual(
+    values = c(
+      `TRUE` = GREY_NA,
+      `FALSE` = BLUE_D
+    )
+  ) +
+  ggplot2::scale_x_continuous(
+    breaks = seq(0, 100, 25),
+    expand = ggplot2::expansion(mult = c(0, 0))
+  ) +
+  ggplot2::coord_cartesian(
+    xlim = c(0, 100),
+    clip = "off"
+  ) +
+  ggplot2::labs(
+    title = "Sensitivity",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_fig3() +
+  ggplot2::theme(
+    legend.position = "none",
+    plot.title = ggplot2::element_text(
+      face = "bold",
+      size = PT_AXIS,
+      hjust = 0
+    ),
+    axis.line.y = ggplot2::element_blank(),
+    axis.ticks.y = ggplot2::element_blank(),
+    plot.margin = grid::unit(
+      c(1.5, 5, 0.5, FIG3_TAG_MM),
+      "mm"
+    )
+  )
+
+# Specificity
+p_fig4c_spec <- ggplot2::ggplot(
+  figC_spec,
+  ggplot2::aes(
+    x = estimate,
+    y = Stage
+  )
+) +
+  ggplot2::geom_linerange(
+    ggplot2::aes(
+      xmin = lower,
+      xmax = upper
+    ),
+    linewidth = 0.45,
+    colour = "#1A1A1A"
+  ) +
+  ggplot2::geom_point(
+    ggplot2::aes(
+      colour = Stage_chr == "Raw"
+    ),
+    size = 1.9
+  ) +
+  ggplot2::geom_text(
+    ggplot2::aes(
+      x = pmin(upper + 1.5, 97),
+      label = count
+    ),
+    hjust = 0,
+    size = pt_mm(PT_SMALL),
+    colour = "#1A1A1A"
+  ) +
+  ggplot2::geom_text(
+    ggplot2::aes(
+      x = 103,
+      label = change_label
+    ),
+    hjust = 0,
+    size = pt_mm(PT_SMALL),
+    colour = "#1A1A1A"
+  ) +
+  ggplot2::scale_colour_manual(
+    values = c(
+      `TRUE` = GREY_NA,
+      `FALSE` = BLUE_D
+    )
+  ) +
+  ggplot2::scale_x_continuous(
+    breaks = seq(0, 100, 25),
+    expand = ggplot2::expansion(mult = c(0, 0))
+  ) +
+  ggplot2::coord_cartesian(
+    xlim = c(0, 100),
+    clip = "off"
+  ) +
+  ggplot2::labs(
+    title = "Specificity",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_fig3() +
+  ggplot2::theme(
+    legend.position = "none",
+
+    plot.title = ggplot2::element_text(
+      face = "bold",
+      size = PT_AXIS,
+      hjust = 0
+    ),
+
+    # Remove duplicated stage labels
+    axis.text.y = ggplot2::element_blank(),
+    axis.line.y = ggplot2::element_blank(),
+    axis.ticks.y = ggplot2::element_blank(),
+
+    # Space specifically for Δ labels
+    plot.margin = grid::unit(
+      c(1.5, 38, 0.5, 4),
+      "mm"
+    )
+  )
+
+
+# Combine Figure 4C
+p_fig4c <-
+  (
+    p_fig4c_sens +
+      p_fig4c_spec +
+      patchwork::plot_layout(
+        widths = c(1.15, 1.45)
+      )
+  ) /
+  patchwork::wrap_elements(
+    full = grid::textGrob(
+      "Estimate (%, 95% CI)",
+      gp = grid::gpar(
+        fontsize = PT_AXIS
+      )
+    )
+  ) +
+  patchwork::plot_layout(
+    heights = c(1, 0.08)
+  ) +
+  patchwork::plot_annotation(
+    title = "C  Diagnostic consequences against ePCR",
+    theme = ggplot2::theme(
+      plot.title = ggplot2::element_text(
+        face = "bold",
+        size = 9,
+        hjust = 0,
+        margin = ggplot2::margin(
+          b = 5
+        )
+      )
+    )
+  )
+
+p_fig4c
+```
+
+### Assemble and export Figure 4
+
+```{r part4-figure3-final}
+p_fig4a <- p_fig4a +
+  ggplot2::labs(tag = "A") +
+  ggplot2::theme(
+    plot.tag = ggplot2::element_text(
+      face = "bold",
+      size = 11
+    )
+  )
+
+p_fig4b <- p_fig4b +
+  ggplot2::labs(tag = "B") +
+  ggplot2::theme(
+    plot.tag = ggplot2::element_text(
+      face = "bold",
+      size = 11
+    )
+  )
+
+
+
+# Give the lower composite enough vertical space
+FIG4_H_C <- FIG3_H_C + 12
+
+fig4 <- (
+  (p_fig4a | p_fig4b) /
+    patchwork::wrap_elements(
+      full = p_fig4c
+    )
+) +
+  patchwork::plot_layout(
+    heights = c(
+      FIG3_H_AB,
+      FIG4_H_C
+    )
+  )
+
+FIG3_H_MM <- FIG3_H_AB + FIG4_H_C
+
+stopifnot(
+  FIG3_W_MM <= 222,
+  FIG3_H_MM <= FIG3_H_MAX
+)
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure4_decontamination_effect.pdf"
+  ),
+  fig4,
+  width = FIG3_W_MM,
+  height = FIG3_H_MM,
+  units = "mm",
+  device = grDevices::cairo_pdf
+)
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure4_decontamination_effect.png"
+  ),
+  fig4,
+  width = FIG3_W_MM,
+  height = FIG3_H_MM,
+  units = "mm",
+  dpi = FIG3_DPI,
+  bg = "white"
+)
+
+fig4
+```
+
+## 4.8 Numbers retained for manuscript text
+
+```{r part4-numbers}
+valpoly_numbers_part4 <- list(
+  stage_final = STAGE_FINAL,
+  n_specimens = length(sample_ids),
+  n_blanks = length(blank_ids),
+  microdecon_run_summary = microdecon_run_summary,
+  n_md_corrected = n_md_corrected,
+  n_microdecon_complete_asv = length(microdecon_complete_asvs),
+  n_decontam_candidate_asv = length(decontam_clinical),
+  n_decontam_untestable_asv = length(decontam_untestable_clinical),
+  n_consensus_asv = length(final_consensus_asvs),
+  detections_raw = sum(as.character(detections_stage$Stage) == "Raw"),
+  detections_final = sum(as.character(detections_stage$Stage) == STAGE_FINAL),
+  removal = removal_summary,
+  expert_match_rate = match_rate,
+  contaminant_clearance = expert_endpoints %>%
+    dplyr::filter(Endpoint == "Contaminant clearance"),
+  pathogen_loss = expert_endpoints %>%
+    dplyr::filter(Endpoint == "Pathogen loss"),
+  pathogens_removed = pathogens_lost,
+  performance_by_stage = perf_by_stage,
+  paired = perf_paired,
+  paired_corrected = perf_paired_corrected,
+  n_discordant = nrow(discordant_specimens)
+)
+
+str(
+  valpoly_numbers_part4,
+  max.level = 1,
+  give.attr = FALSE
+)
+```
+
+**Figure 4.** *Computational decontamination in the diagnostic 16S workflow.* (**A**) Computational effect on reported detections. For microDecon, decontam and the final pipeline, raw detections are classified as retained or removed; detections absent from the raw report but newly passing the reporting thresholds after processing are shown as crossed-threshold detections. ASVs that could not be classified by the decontam prevalence test are explicitly reported. (**B**) Clinical relevance of removed detections. Contaminant clearance is the proportion of expert-adjudicated contaminant detections removed, and pathogen loss is the proportion of expert-adjudicated pathogen detections removed; points show estimates with exact 95% confidence intervals. Unresolved and unadjudicated removed detections are reported separately in Table 3. Expert adjudication is used here as a clinical benchmark, not as a reference standard for computational contamination classification. (**C**) Diagnostic consequences against ePCR. Sensitivity and specificity are shown for the raw data and after each processing stage with 95% confidence intervals; annotations give the paired percentage-point change from the raw stage. Exact McNemar tests for paired diagnostic changes are reported in Table 3.
+
+(C) Diagnostic consequences against ePCR. Sensitivity and specificity are shown for the raw data and after each processing stage with exact Clopper–Pearson 95% confidence intervals. Annotations show paired percentage-point changes from the raw stage with Tango score 95% confidence intervals; exact McNemar tests for paired diagnostic changes are reported in Table 3.
+
+**Table 3.** *Diagnostic consequences of computational decontamination in the 16S workflow.*
+```{r}
+
+# AUDIT: did any final reported detection disappear only
+# because quantitative microDecon correction moved it below
+# the reporting threshold?
+
+# Raw counts with ONLY explicit consensus removals applied
+counts_consensus_only <- counts_raw
+counts_consensus_only[consensus_removed] <- 0
+
+
+det_consensus_only <- detect_from_counts(
+  counts_consensus_only
+) %>%
+  dplyr::mutate(
+    DetectionKey =
+      make_detection_key(
+        Genus,
+        Species
+      )
+  ) %>%
+  dplyr::distinct(
+    SampleID,
+    DetectionKey
+  )
+
+
+det_final_keys <- detections_stage %>%
+  dplyr::filter(
+    Stage == STAGE_FINAL
+  ) %>%
+  dplyr::distinct(
+    SampleID,
+    DetectionKey
+  )
+
+
+threshold_only_losses <- det_consensus_only %>%
+  dplyr::anti_join(
+    det_final_keys,
+    by = c(
+      "SampleID",
+      "DetectionKey"
+    )
+  )
+
+
+cat(
+  "Final detections lost because of quantitative threshold crossing:",
+  nrow(threshold_only_losses),
+  "\n"
+)
+
+threshold_only_losses
+# It asks: did a final reported detection disappear only because quantitative microDecon correction moved it below the reporting threshold?
+
+```
+
+
+The experts asked:
+Can expert classifications be separated into:
+- laboratory contamination,
+- biological/background presence,
+- clinical irrelevance,
+- clinically relevant organism?
+
+With the existing Q1 dataset, no.
+our Q1 categories were:
+- known pathogen
+- likely pathogen
+- likely contaminant
+There is no separate recorded expert variable saying whether a Q1 “likely contaminant” was:
+- a true reagent/laboratory contaminant;
+- normal flora/background biological presence;
+- a genuine organism present but clinically irrelevant.
+
+For the current paper, the defensible approach is simply to state:
+“Likely contaminant” in expert Q1 represents a clinical interpretation and does not distinguish technical laboratory contamination from genuine biological/background detection of limited clinical relevance.
+
+This limitation explains why statistical decontamination removed only a small subset of expert-classified likely contaminants.
+
+# REPORTING BLOCK — Section 3.5 decontamination
+```{r}
+
+options(tibble.width = Inf)
+
+
+cat("\n===== PARAMETERS =====\n")
+
+print(
+  params[
+    c(
+      "min_reads_taxon",
+      "min_relab_pct",
+      "decontam_threshold"
+    )
+  ]
+)
+
+
+cat("\n===== MICRODECON RUNS =====\n")
+
+print(
+  microdecon_run_summary,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== ASV / FINAL-PIPELINE SUMMARY =====\n")
+
+cat(
+  "Clinical specimens =", length(sample_ids), "\n",
+  "Technical blanks =", length(blank_ids), "\n",
+  "microDecon changed specimens =", n_md_corrected, "\n",
+  "microDecon completely removed ASVs =", length(microdecon_complete_asvs), "\n",
+  "decontam candidate ASVs =", length(decontam_clinical), "\n",
+  "decontam unclassifiable ASVs =", length(decontam_untestable_clinical), "\n",
+  "Consensus-supported ASVs =", length(final_consensus_asvs), "\n"
+)
+
+
+cat("\n===== REMOVAL BY STAGE =====\n")
+
+print(
+  removal_summary,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== EXPERT MATCH RATE =====\n")
+
+print(
+  match_rate,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== CLINICAL RELEVANCE OF REMOVED DETECTIONS =====\n")
+
+print(
+  expert_endpoints,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== UNRESOLVED / UNADJUDICATED REMOVED =====\n")
+
+print(
+  unresolved_removed,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== EXPERT-ADJUDICATED PATHOGENS LOST =====\n")
+
+print(
+  pathogens_lost,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== PERFORMANCE BY STAGE =====\n")
+
+print(
+  perf_by_stage,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== PAIRED CHANGE FROM RAW =====\n")
+
+print(
+  perf_paired_all,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== CONFUSION MATRICES =====\n")
+
+print(
+  confusion_by_stage,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== SPECIMENS WHOSE DIAGNOSTIC CALL CHANGED =====\n")
+
+print(
+  discordant_specimens,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== CHOSEN DECONTAM THRESHOLD =====\n")
+
+print(
+  threshold_tradeoff %>%
+    dplyr::filter(
+      chosen
+    ),
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== THRESHOLD-ONLY LOSS AUDIT =====\n")
+
+cat(
+  "n threshold-only losses =",
+  nrow(threshold_only_losses),
+  "\n"
+)
+
+print(
+  threshold_only_losses,
+  n = Inf,
+  width = Inf
+)
+```
+

@@ -1,0 +1,3791 @@
+# 7 Distribution of adjudicated pathogens and inferred infection complexity
+
+This section asks where clinically adjudicated pathogens were found and whether
+the number of adjudicated pathogens changes the inferred infection complexity
+relative to the routine ePCR/Sanger result.
+
+The sequencing classification is deliberately based on **adjudicated pathogens**,
+not the raw number of 16S taxa.
+
+```{r tx7-load-section6}
+required_tx7_objects <- c("dir_tab", "dir_fig", "prop_ci")
+missing_tx7_objects <- required_tx7_objects[
+  !vapply(required_tx7_objects, exists, logical(1), inherits = TRUE)
+]
+
+if (length(missing_tx7_objects)) {
+  stop(
+    "Section 7 requires shared setup object(s): ",
+    paste(missing_tx7_objects, collapse = ", ")
+  )
+}
+
+SECTION6_BRIDGE <- file.path(
+  dir_tab,
+  "VALPOLY_section6_taxa_clinical_bridge.rds"
+)
+
+if (!file.exists(SECTION6_BRIDGE)) {
+  stop(
+    "Section 7 requires the Section 6 bridge: ",
+    SECTION6_BRIDGE,
+    ". Knit Section 6 first."
+  )
+}
+
+tx7_bridge <- readRDS(SECTION6_BRIDGE)
+
+tx_exp <- tx7_bridge$tx_exp
+tx_sample_meta <- tx7_bridge$tx_sample_meta
+
+# Final specimen annotations from Section 6
+tx_specimen_context <- tx7_bridge$tx_specimen_context
+
+required_context <- c(
+  "SampleID",
+  "Type_of_sample_final",
+  "Sample_category_final",
+  "Sample_site_final",
+  "classification_source"
+)
+
+stopifnot(
+  !is.null(tx_specimen_context),
+  all(required_context %in% names(tx_specimen_context)),
+  !anyDuplicated(tx_specimen_context$SampleID)
+)
+
+# Confirm consistency between the complete clinical metadata
+# and the dedicated bridge.
+
+# Check that Section 7 uses the updated metadata integration
+
+valid_sources <- c(
+  "professor_curated",
+  "additional_metadata_71",
+  "requires_review"
+)
+
+stopifnot(
+  !anyDuplicated(tx_specimen_context$SampleID),
+  !anyNA(tx_specimen_context$classification_source),
+  all(tx_specimen_context$classification_source %in% valid_sources)
+)
+
+tx7_metadata_audit <- tx_specimen_context %>%
+  dplyr::count(classification_source, name = "n")
+
+print(tx7_metadata_audit, n = Inf)
+
+tx7_annotated <- tx_specimen_context %>%
+  dplyr::filter(
+    classification_source %in%
+      c("professor_curated", "additional_metadata_71")
+  )
+
+tx7_unannotated <- tx_specimen_context %>%
+  dplyr::filter(classification_source == "requires_review")
+
+stopifnot(
+  !anyNA(tx7_annotated$Sample_category_final),
+  !anyNA(tx7_annotated$Sample_site_final),
+  all(is.na(tx7_unannotated$Sample_category_final)),
+  all(is.na(tx7_unannotated$Sample_site_final))
+)
+
+
+# Anatomical-site classification and its source
+tx7_site_context <- tx_specimen_context %>%
+  dplyr::transmute(
+    SampleID = as.character(SampleID),
+    body_site = as.character(Sample_site_final),
+    specimen_category = as.character(Sample_category_final),
+    type_of_sample = as.character(Type_of_sample_final),
+    classification_source = as.character(classification_source)
+  )
+
+# Audit sites that are missing or explicitly classified as Unknown
+tx7_site_context %>%
+  dplyr::count(
+    classification_source,
+    body_site,
+    sort = TRUE
+  ) %>%
+  print(n = Inf)
+
+tx_det_display <- tx7_bridge$tx_det_display
+# Retained-read clinical specimen universe
+# Derived independently of expert Q1 classification.
+
+tx_det <- tx7_bridge$tx_det
+
+stopifnot(
+  !is.null(tx_det),
+  all(c(
+    "SampleID",
+    "DetectionKey",
+    "Genus",
+    "Species"
+  ) %in% names(tx_det))
+)
+
+tx_universe <- tx_sample_meta %>%
+  dplyr::semi_join(
+    tx_det_display %>%
+      dplyr::distinct(SampleID),
+    by = "SampleID"
+  )
+
+stopifnot(
+  !anyDuplicated(tx_universe$SampleID),
+  setequal(
+    tx_universe$SampleID,
+    tx7_annotated$SampleID
+  )
+)
+
+cat(
+  "Section 7 retained-read specimens:",
+  nrow(tx_universe),
+  "\n"
+)
+tx_prev <- tx7_bridge$tx_prev
+tx_path <- tx7_bridge$tx_path
+tx_link_report <- tx7_bridge$tx_link_report
+tx_abundance_or <-
+  tx7_bridge$tx_abundance_or
+
+tx_within_between_or <-
+  tx7_bridge$tx_within_between_or
+
+tx_label_lookup <-
+  tx7_bridge$tx_label_lookup
+
+tx_model_diagnostics <-
+  tx7_bridge$tx_model_diagnostics
+
+COMPLEXITY_BRIDGE <- file.path(
+  dir_tab,
+  "VALPOLY_frozen_infection_complexity.rds"
+)
+
+if (!file.exists(COMPLEXITY_BRIDGE)) {
+  stop(
+    "Frozen infection-complexity object not found. ",
+    "Run the Table S3C analysis first."
+  )
+}
+
+cx_complexity_frozen <- readRDS(
+  COMPLEXITY_BRIDGE
+)
+
+TX_FIG6_N_SHOW <- 20L
+
+tx_theme <- function(base = 8.5) {
+  ggplot2::theme_classic(base_size = base) +
+    ggplot2::theme(
+      plot.title = ggplot2::element_text(face = "bold", size = base + 1.5),
+      plot.subtitle = ggplot2::element_text(size = base - 0.5, colour = "grey30"),
+      axis.title = ggplot2::element_text(size = base),
+      axis.text = ggplot2::element_text(size = base - 0.5),
+      legend.title = ggplot2::element_text(face = "bold", size = base - 0.5),
+      legend.text = ggplot2::element_text(size = base - 0.8),
+      plot.tag = ggplot2::element_text(face = "bold", size = base + 3),
+      plot.margin = ggplot2::margin(6, 8, 6, 6)
+    )
+}
+```
+
+
+```{r tx7-setup}
+
+CX_EPCR_LEVELS <- c(
+  "ePCR negative",
+  "ePCR monomicrobial",
+  "Polymicrobial — reference available",
+  "Polymicrobial — uninterpretable"
+)
+
+CX_NGS_LEVELS <- c(
+  "Non-polymicrobial",
+  "Polymicrobial"
+)
+
+CX_COL <- c(
+  "Non-polymicrobial" = "#4393C3",
+  "Polymicrobial" = "#B2182B"
+)
+
+cx_epcr_class <- tx_sample_meta %>%
+  dplyr::mutate(
+    epcr_complexity = factor(
+      dplyr::case_when(
+        group_code == "ePCR_neg" ~
+          "ePCR negative",
+
+        group_code == "ePCR_pos" ~
+          "ePCR monomicrobial",
+
+        group_code == "PolyM_WR" ~
+          "Polymicrobial — reference available",
+
+        group_code == "PolyM_NR" ~
+          "Polymicrobial — uninterpretable",
+
+        TRUE ~
+          NA_character_
+      ),
+      levels = CX_EPCR_LEVELS
+    )
+  )
+```
+
+## 7.1 Where are adjudicated pathogens found?
+
+```{r tx7-pathogen-site}
+
+# 7.1 Distribution of adjudicated pathogens by anatomical site
+
+# Add anatomical context to linked expert evaluations.
+# Do not change Q1 verdicts or taxonomic assignments.
+
+cx_expert_site <- tx_exp %>%
+  dplyr::left_join(
+    tx7_site_context %>%
+      dplyr::select(
+        SampleID,
+        body_site,
+        classification_source
+      ),
+    by = "SampleID",
+    relationship = "many-to-one"
+  )
+
+# Only anatomically classified specimens are used for
+# site-specific summaries.
+# 'Unknown' is a genuine annotation but not an anatomical site.
+
+cx_expert_site <- cx_expert_site %>%
+  dplyr::mutate(
+    site_available =
+      !is.na(body_site) &
+      trimws(body_site) != "" &
+      body_site != "Unknown"
+  )
+
+# Document how many expert-evaluated specimens have a usable site
+cx_site_coverage <- cx_expert_site %>%
+  dplyr::distinct(
+    SampleID,
+    body_site,
+    classification_source,
+    site_available
+  ) %>%
+  dplyr::count(
+    classification_source,
+    site_available,
+    name = "n_specimens"
+  )
+
+print(cx_site_coverage)
+
+# Pathogen observations
+cx_path_occ <- cx_expert_site %>%
+  dplyr::filter(
+    n_raw_matches == 1,
+    Verdict_lab == "Pathogen",
+    site_available
+  )
+
+# Denominator: specimens with >=1 resolved Q1 assessment
+# and a usable anatomical-site annotation.
+cx_site_denom <- cx_expert_site %>%
+  dplyr::filter(
+    n_raw_matches == 1,
+    Verdict_lab %in% c("Pathogen", "Contaminant"),
+    site_available
+  ) %>%
+  dplyr::distinct(SampleID, body_site) %>%
+  dplyr::count(
+    body_site,
+    name = "N_specimens_adjudicated"
+  )
+
+# Number of specimens with an adjudicated pathogen per site
+cx_by_site <- cx_path_occ %>%
+  dplyr::group_by(
+    Taxon_16S,
+    body_site
+  ) %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n_distinct(SampleID),
+    .groups = "drop"
+  ) %>%
+  dplyr::left_join(
+    cx_site_denom,
+    by = "body_site"
+  ) %>%
+  dplyr::mutate(
+    pct_of_site =
+      100 * n_specimens / N_specimens_adjudicated
+  )
+
+cx_pathogen_total <- cx_path_occ %>%
+  dplyr::group_by(Taxon_16S) %>%
+  dplyr::summarise(
+    total_specimens = dplyr::n_distinct(SampleID),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(dplyr::desc(total_specimens))
+
+cx_by_site <- cx_by_site %>%
+  dplyr::left_join(
+    cx_pathogen_total,
+    by = "Taxon_16S"
+  )
+
+# Audit the results
+print(cx_site_denom, n = Inf)
+
+print(
+  cx_by_site %>%
+    dplyr::arrange(
+      body_site,
+      dplyr::desc(n_specimens)
+    ),
+  n = Inf
+)
+
+
+# Optional descriptive anaerobe set for supplementary summaries only.
+# This is a microbiological trait set, not a pathogen/contaminant classifier.
+TX_ANAEROBE_SET <- c(
+  "Bacteroides", "Prevotella", "Fusobacterium", "Parvimonas",
+  "Porphyromonas", "Finegoldia", "Peptostreptococcus",
+  "Veillonella", "Cutibacterium"
+)
+
+cx_anaerobe_summary <- tx_exp %>%
+  dplyr::filter(
+    n_raw_matches == 1,
+    Verdict_lab == "Pathogen"
+  ) %>%
+  dplyr::mutate(
+    Genus_display = stringr::word(Taxon_16S, 1),
+    anaerobe_set = Genus_display %in% TX_ANAEROBE_SET
+  ) %>%
+  dplyr::group_by(anaerobe_set) %>%
+  dplyr::summarise(
+    n_occurrences = dplyr::n(),
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_taxa = dplyr::n_distinct(Taxon_16S),
+    .groups = "drop"
+  )
+
+writexl::write_xlsx(
+  list(
+    pathogen_by_site = cx_by_site,
+    site_denominators = cx_site_denom,
+    anaerobe_summary = cx_anaerobe_summary,
+    site_coverage = cx_site_coverage
+  ),
+  file.path(dir_tab, "TableS_pathogen_distribution.xlsx")
+)
+
+cx_site_data %>%
+  dplyr::mutate(
+    reason = dplyr::case_when(
+      !is.na(complexity_binary) ~ "Classifiable",
+      is.na(n_Q1_evaluated) | n_Q1_evaluated == 0 ~
+        "No Q1 evaluation",
+      n_Q1_unresolved > 0 ~
+        "Q1 unresolved / complexity indeterminate",
+      TRUE ~ "Other non-classifiable"
+    )
+  ) %>%
+  dplyr::count(reason, name = "n_specimens") %>%
+  print(n = Inf)
+```
+
+Question 3.8: How do taxon distributions and expert Pathogen/Contaminant classifications differ across anatomical sites and specimen materials?
+
+This requires two distinct quantities:
+- Detection prevalence: Number of specimens containing a taxon divided by the number of retained-read specimens at that anatomical site or material.
+- Expert pathogen fraction: Number of resolved Q1 evaluations classified as Pathogen divided by the number of resolved Q1 evaluations for the same taxon and site/material.
+
+# FIGURE 8 — Taxon detection and expert interpretation
+#
+# A. Detection prevalence among retained-read specimens
+# B. Pathogen fraction among resolved expert Q1 evaluations
+#
+# Original Genus/Species assignments are preserved.
+# Taxon identity is defined by DetectionKey.
+#
+# Two figures:
+#   1. Anatomical site
+#   2. Specimen material
+
+```{r tx7-taxon-context-figure}
+
+# ============================================================
+# FIGURE 8 — Detection prevalence and expert interpretation
+#
+# ONE combined bubble plot:
+#   A. Anatomical site
+#   B. Specimen material
+#
+# Bubble size = 16S detection prevalence
+# Bubble colour = expert Pathogen fraction
+# Hollow bubble = detected but no resolved Q1 evaluation
+#
+# Original Genus/Species taxonomy is preserved.
+# ============================================================
+
+stopifnot(
+  exists("tx_det"),
+  exists("tx_exp"),
+  exists("tx7_site_context"),
+  exists("tx_universe"),
+  exists("dir_fig"),
+  exists("dir_tab")
+)
+
+# ------------------------------------------------------------
+# 1. Parameters
+# ------------------------------------------------------------
+
+TX_FIG8_N_SHOW <- 12L
+
+# Prioritize original taxa with the most expert-adjudicated
+# pathogen occurrences, then resolved evaluations and detections.
+# Set to "prevalence" to select the most frequently detected
+# original taxa instead.
+TX_FIG8_SELECTION <- "pathogen"
+
+# ------------------------------------------------------------
+# 2. Specimen metadata
+# ------------------------------------------------------------
+
+meta8 <- tx7_site_context %>%
+  dplyr::semi_join(
+    tx_universe %>%
+      dplyr::select(SampleID),
+    by = "SampleID"
+  ) %>%
+  dplyr::filter(
+    classification_source %in% c(
+      "professor_curated",
+      "additional_metadata_71"
+    )
+  ) %>%
+  dplyr::select(
+    SampleID,
+    body_site,
+    specimen_category,
+    classification_source
+  )
+
+stopifnot(
+  !anyDuplicated(meta8$SampleID),
+  setequal(meta8$SampleID, tx_universe$SampleID)
+)
+
+# ------------------------------------------------------------
+# 3. Original 16S detections
+# ------------------------------------------------------------
+
+det8 <- tx_det %>%
+  dplyr::semi_join(
+    meta8,
+    by = "SampleID"
+  ) %>%
+  dplyr::transmute(
+    SampleID = as.character(SampleID),
+    DetectionKey = as.character(DetectionKey),
+    Genus_original = as.character(Genus),
+    Species_original = as.character(Species)
+  ) %>%
+  dplyr::distinct(
+    SampleID,
+    DetectionKey,
+    .keep_all = TRUE
+  )
+
+stopifnot(
+  !anyDuplicated(
+    det8[c("SampleID", "DetectionKey")]
+  ),
+  setequal(det8$SampleID, meta8$SampleID)
+)
+
+# Original taxonomic identity lookup
+key_map8 <- det8 %>%
+  dplyr::distinct(
+    DetectionKey,
+    Genus_original,
+    Species_original
+  )
+
+stopifnot(
+  !anyDuplicated(key_map8$DetectionKey)
+)
+
+# Readable labels that retain original species IDs.
+# No genus-sp. collapse is performed.
+
+key_map8 <- key_map8 %>%
+  dplyr::mutate(
+    Taxon_label = dplyr::if_else(
+      stringr::str_starts(
+        Species_original,
+        stringr::fixed(
+          paste0(Genus_original, " ")
+        )
+      ),
+      Species_original,
+      paste0(
+        Genus_original,
+        " [",
+        Species_original,
+        "]"
+      )
+    )
+  )
+
+# ------------------------------------------------------------
+# 4. Resolved expert Q1 classifications
+# ------------------------------------------------------------
+
+q1_all8 <- tx_exp %>%
+  dplyr::filter(
+    n_raw_matches == 1L,
+    Verdict_lab %in% c(
+      "Pathogen",
+      "Contaminant"
+    )
+  ) %>%
+  dplyr::transmute(
+    ExpertRow,
+    SampleID = as.character(SampleID),
+    DetectionKey = as.character(DetectionKey),
+    Verdict_lab
+  ) %>%
+  dplyr::semi_join(
+    det8,
+    by = c("SampleID", "DetectionKey")
+  )
+
+stopifnot(
+  !anyDuplicated(q1_all8$ExpertRow)
+)
+
+# Check that each specimen/taxon has one resolved verdict
+q1_duplicates8 <- q1_all8 %>%
+  dplyr::count(
+    SampleID,
+    DetectionKey,
+    name = "n"
+  ) %>%
+  dplyr::filter(n > 1L)
+
+if (nrow(q1_duplicates8) > 0L) {
+  print(q1_duplicates8, n = Inf)
+  stop(
+    "Duplicate resolved Q1 assessments for a ",
+    "specimen and original taxon."
+  )
+}
+
+# ------------------------------------------------------------
+# 5. Select taxa for the publication figure
+# ------------------------------------------------------------
+
+taxon_detection_total8 <- det8 %>%
+  dplyr::count(
+    DetectionKey,
+    name = "n_detected_total"
+  )
+
+taxon_q1_total8 <- q1_all8 %>%
+  dplyr::group_by(DetectionKey) %>%
+  dplyr::summarise(
+    n_resolved_total = dplyr::n(),
+    n_pathogen_total = sum(
+      Verdict_lab == "Pathogen"
+    ),
+    .groups = "drop"
+  )
+
+taxon_ranking8 <- taxon_detection_total8 %>%
+  dplyr::left_join(
+    taxon_q1_total8,
+    by = "DetectionKey"
+  ) %>%
+  dplyr::mutate(
+    n_resolved_total = tidyr::replace_na(
+      n_resolved_total, 0L
+    ),
+    n_pathogen_total = tidyr::replace_na(
+      n_pathogen_total, 0L
+    )
+  ) %>%
+  dplyr::left_join(
+    key_map8,
+    by = "DetectionKey"
+  )
+
+if (TX_FIG8_SELECTION == "pathogen") {
+
+  taxon_ranking8 <- taxon_ranking8 %>%
+    dplyr::filter(
+      n_resolved_total > 0
+    ) %>%
+    dplyr::arrange(
+      dplyr::desc(n_pathogen_total),
+      dplyr::desc(n_resolved_total),
+      dplyr::desc(n_detected_total),
+      DetectionKey
+    )
+
+} else if (TX_FIG8_SELECTION == "prevalence") {
+
+  taxon_ranking8 <- taxon_ranking8 %>%
+    dplyr::arrange(
+      dplyr::desc(n_detected_total),
+      dplyr::desc(n_resolved_total),
+      DetectionKey
+    )
+
+} else {
+  stop("Unknown TX_FIG8_SELECTION.")
+}
+
+selected8 <- taxon_ranking8 %>%
+  dplyr::slice_head(
+    n = TX_FIG8_N_SHOW
+  )
+
+selected_keys8 <- selected8$DetectionKey
+
+stopifnot(
+  length(selected_keys8) > 0L
+)
+
+print(
+  selected8 %>%
+    dplyr::select(
+      Taxon_label,
+      n_detected_total,
+      n_resolved_total,
+      n_pathogen_total
+    ),
+  n = Inf
+)
+
+# ------------------------------------------------------------
+# 6. Build a combined context metadata table
+# ------------------------------------------------------------
+
+site_meta8 <- meta8 %>%
+  dplyr::transmute(
+    SampleID,
+    ContextType = "A. Anatomical site",
+    Context = trimws(as.character(body_site))
+  ) %>%
+  dplyr::filter(
+    !is.na(Context),
+    nzchar(Context),
+    Context != "Unknown"
+  )
+
+material_meta8 <- meta8 %>%
+  dplyr::transmute(
+    SampleID,
+    ContextType = "B. Specimen material",
+    Context = trimws(as.character(specimen_category))
+  ) %>%
+  dplyr::filter(
+    !is.na(Context),
+    nzchar(Context)
+  )
+
+context_meta8 <- dplyr::bind_rows(
+  site_meta8,
+  material_meta8
+)
+
+context_denom8 <- context_meta8 %>%
+  dplyr::count(
+    ContextType,
+    Context,
+    name = "N_specimens"
+  )
+
+# Use a unique context key for faceting
+context_denom8 <- context_denom8 %>%
+  dplyr::mutate(
+    ContextID = paste(
+      ContextType,
+      Context,
+      sep = "::"
+    ),
+    Context_label = paste0(
+      Context,
+      "\n(n=", N_specimens, ")"
+    )
+  )
+
+# ------------------------------------------------------------
+# 7. Detection prevalence by site and material
+# ------------------------------------------------------------
+
+det_context8 <- det8 %>%
+  dplyr::filter(
+    DetectionKey %in% selected_keys8
+  ) %>%
+  dplyr::inner_join(
+    context_meta8,
+    by = "SampleID",
+    relationship = "many-to-many"
+  ) %>%
+  dplyr::distinct(
+    SampleID,
+    ContextType,
+    Context,
+    DetectionKey
+  )
+
+det_summary8 <- det_context8 %>%
+  dplyr::count(
+    ContextType,
+    Context,
+    DetectionKey,
+    name = "n_detected"
+  )
+
+# ------------------------------------------------------------
+# 8. Expert Pathogen fraction by site and material
+# ------------------------------------------------------------
+
+q1_context8 <- q1_all8 %>%
+  dplyr::filter(
+    DetectionKey %in% selected_keys8
+  ) %>%
+  dplyr::inner_join(
+    context_meta8,
+    by = "SampleID",
+    relationship = "many-to-many"
+  )
+
+q1_summary8 <- q1_context8 %>%
+  dplyr::group_by(
+    ContextType,
+    Context,
+    DetectionKey
+  ) %>%
+  dplyr::summarise(
+    n_resolved = dplyr::n(),
+
+    n_pathogen = sum(
+      Verdict_lab == "Pathogen"
+    ),
+
+    n_contaminant = sum(
+      Verdict_lab == "Contaminant"
+    ),
+
+    .groups = "drop"
+  )
+
+# ------------------------------------------------------------
+# 9. Combine both measures in one table
+# ------------------------------------------------------------
+
+plot_grid8 <- context_denom8 %>%
+  tidyr::crossing(
+    DetectionKey = selected_keys8
+  )
+
+figure8_data <- plot_grid8 %>%
+  dplyr::left_join(
+    det_summary8,
+    by = c(
+      "ContextType",
+      "Context",
+      "DetectionKey"
+    )
+  ) %>%
+  dplyr::left_join(
+    q1_summary8,
+    by = c(
+      "ContextType",
+      "Context",
+      "DetectionKey"
+    )
+  ) %>%
+  dplyr::mutate(
+    dplyr::across(
+      c(
+        n_detected,
+        n_resolved,
+        n_pathogen,
+        n_contaminant
+      ),
+      ~ tidyr::replace_na(.x, 0L)
+    ),
+
+    detection_prevalence =
+      n_detected / N_specimens,
+
+    pathogen_fraction = dplyr::if_else(
+      n_resolved > 0L,
+      n_pathogen / n_resolved,
+      NA_real_
+    ),
+
+    expert_status = dplyr::if_else(
+      n_resolved > 0L,
+      "Resolved Q1",
+      "No resolved Q1"
+    )
+  ) %>%
+  dplyr::left_join(
+    key_map8,
+    by = "DetectionKey"
+  )
+
+# ------------------------------------------------------------
+# 10. Validation
+# ------------------------------------------------------------
+
+stopifnot(
+  !anyDuplicated(
+    figure8_data[c(
+      "ContextType",
+      "Context",
+      "DetectionKey"
+    )]
+  ),
+
+  all(
+    figure8_data$n_detected <=
+      figure8_data$N_specimens
+  ),
+
+  all(
+    figure8_data$n_resolved <=
+      figure8_data$n_detected
+  ),
+
+  all(
+    figure8_data$n_pathogen +
+      figure8_data$n_contaminant ==
+      figure8_data$n_resolved
+  ),
+
+  all(
+    figure8_data$detection_prevalence >= 0 &
+      figure8_data$detection_prevalence <= 1
+  )
+)
+
+# Verify denominator coverage for both panels
+figure8_population <- context_denom8 %>%
+  dplyr::group_by(ContextType) %>%
+  dplyr::summarise(
+    N_specimens = sum(N_specimens),
+    n_categories = dplyr::n(),
+    .groups = "drop"
+  )
+
+print(figure8_population, n = Inf)
+
+# ------------------------------------------------------------
+# 11. Prepare publication plotting labels
+# ------------------------------------------------------------
+
+# Rank taxa from most to least frequent among selected taxa
+taxon_levels8 <- rev(selected8$DetectionKey)
+
+# Wrap long labels, keeping the original taxonomy
+taxon_axis8 <- stats::setNames(
+  stringr::str_wrap(
+    selected8$Taxon_label,
+    width = 29
+  ),
+  selected8$DetectionKey
+)
+
+context_order8 <- context_denom8 %>%
+  dplyr::arrange(
+    ContextType,
+    dplyr::desc(N_specimens),
+    Context
+  )
+
+figure8_data <- figure8_data %>%
+  dplyr::mutate(
+    DetectionKey = factor(
+      DetectionKey,
+      levels = taxon_levels8
+    ),
+    ContextID = factor(
+      ContextID,
+      levels = context_order8$ContextID
+    ),
+    ContextType = factor(
+      ContextType,
+      levels = c(
+        "A. Anatomical site",
+        "B. Specimen material"
+      )
+    )
+  )
+
+context_axis8 <- stats::setNames(
+  context_order8$Context_label,
+  context_order8$ContextID
+)
+
+# Only display combinations where the taxon was detected
+figure8_detected <- figure8_data %>%
+  dplyr::filter(
+    n_detected > 0L
+  )
+
+figure8_resolved <- figure8_detected %>%
+  dplyr::filter(
+    n_resolved > 0L
+  )
+
+figure8_not_resolved <- figure8_detected %>%
+  dplyr::filter(
+    n_resolved == 0L
+  )
+
+# ------------------------------------------------------------
+# 12. ONE combined two-panel bubble plot
+# ------------------------------------------------------------
+
+figure8 <- ggplot2::ggplot() +
+
+  # Detected but no resolved expert classification:
+  # hollow circle
+  ggplot2::geom_point(
+    data = figure8_not_resolved,
+    ggplot2::aes(
+      x = ContextID,
+      y = DetectionKey,
+      size = detection_prevalence
+    ),
+    shape = 21,
+    fill = "white",
+    colour = "grey55",
+    stroke = 0.75,
+    show.legend = FALSE
+  ) +
+
+  # Detected and expert-classified:
+  # size = prevalence; fill = Pathogen fraction
+  ggplot2::geom_point(
+    data = figure8_resolved,
+    ggplot2::aes(
+      x = ContextID,
+      y = DetectionKey,
+      size = detection_prevalence,
+      fill = pathogen_fraction
+    ),
+    shape = 21,
+    colour = "grey35",
+    stroke = 0.35
+  ) +
+
+  ggplot2::facet_wrap(
+    ~ ContextType,
+    nrow = 1,
+    scales = "free_x"
+  ) +
+
+  ggplot2::scale_size_continuous(
+  range = c(2.5, 13),
+  limits = c(0, 1),
+  breaks = c(0.1, 0.25, 0.5, 0.75, 1),
+  labels = scales::percent_format(),
+  name = "16S detection\nprevalence"
+)+
+  ggplot2::scale_fill_gradient2(
+    low = "#2166AC",
+    mid = "#F2D6D6",
+    high = "#B2182B",
+    midpoint = 0.5,
+    limits = c(0, 1),
+    breaks = c(0, 0.25, 0.5, 0.75, 1),
+    labels = scales::percent_format(),
+    name = "Expert Pathogen\nfraction"
+  ) +
+
+  ggplot2::scale_x_discrete(
+    labels = function(x) {
+      unname(context_axis8[as.character(x)])
+    },
+    drop = TRUE
+  ) +
+
+  ggplot2::scale_y_discrete(
+    labels = function(x) {
+      unname(taxon_axis8[as.character(x)])
+    },
+    drop = FALSE
+  ) +
+
+  ggplot2::labs(
+    title = paste(
+      "Taxon detection and expert interpretation",
+      "across clinical specimen contexts"
+    ),
+    subtitle = paste(
+      "Original 16S taxonomic assignments;",
+      "bubble size indicates detection prevalence",
+      "and colour indicates expert interpretation"
+    ),
+    x = NULL,
+    y = NULL,
+    caption = paste(
+      "Detection prevalence uses retained-read specimens",
+      "within each anatomical site or material.",
+      "Pathogen fraction uses uniquely linked, resolved",
+      "Q1 expert evaluations of the same original taxon.",
+      "Hollow circles indicate detection without a resolved",
+      "Q1 evaluation; absent circles indicate no detection.",
+      "Anatomical sites classified as Unknown are excluded.",
+      "Results are descriptive."
+    )
+  ) +
+
+  ggplot2::theme_minimal(
+    base_size = 112
+  ) +
+  
+ggplot2::theme(
+  plot.title = ggplot2::element_text(
+    face = "bold",
+    size = 17,
+    margin = ggplot2::margin(b = 6)
+  ),
+
+  plot.subtitle = ggplot2::element_text(
+    size = 12,
+    colour = "grey30",
+    margin = ggplot2::margin(b = 12)
+  ),
+
+  strip.text = ggplot2::element_text(
+    face = "bold",
+    size = 14
+  ),
+
+  strip.background = ggplot2::element_blank(),
+
+  panel.grid.major = ggplot2::element_line(
+    colour = "grey92",
+    linewidth = 0.3
+  ),
+
+  panel.grid.minor = ggplot2::element_blank(),
+
+  panel.spacing.x = grid::unit(
+    0.7,
+    "lines"
+  ),
+
+  axis.text.x = ggplot2::element_text(
+    angle = 50,
+    hjust = 1,
+    vjust = 1,
+    size = 11,
+    colour = "grey20"
+  ),
+
+  axis.text.y = ggplot2::element_text(
+    size = 12,
+    colour = "grey20",
+    margin = ggplot2::margin(r = 8)
+  ),
+
+  legend.title = ggplot2::element_text(
+    size = 12,
+    face = "bold"
+  ),
+
+  legend.text = ggplot2::element_text(
+    size = 11
+  ),
+
+  legend.position = "right",
+
+  legend.box = "vertical",
+
+  legend.spacing.y = grid::unit(
+    0.5,
+    "cm"
+  ),
+
+  plot.caption = ggplot2::element_text(
+    size = 10,
+    hjust = 0,
+    colour = "grey35",
+    margin = ggplot2::margin(t = 12)
+  ),
+
+  plot.caption.position = "plot",
+
+  plot.margin = ggplot2::margin(
+    12, 15, 12, 15
+  )
+)
+
+
+  
+print(figure8)
+
+# ------------------------------------------------------------
+# 13. Export source tables
+# ------------------------------------------------------------
+
+figure8_export <- figure8_data %>%
+  dplyr::mutate(
+    ContextType = as.character(ContextType),
+    ContextID = as.character(ContextID),
+    DetectionKey = as.character(DetectionKey)
+  )
+
+writexl::write_xlsx(
+  list(
+    Combined_source_data = figure8_export,
+
+    Original_taxonomy = key_map8 %>%
+      dplyr::filter(
+        DetectionKey %in% selected_keys8
+      ),
+
+    Taxon_selection = selected8,
+
+    Context_denominators = context_denom8,
+
+    Population_audit = figure8_population,
+
+    Expert_Q1_records = q1_context8
+  ),
+  file.path(
+    dir_tab,
+    "TableS_Figure8_taxon_context.xlsx"
+  )
+)
+
+# ------------------------------------------------------------
+# 14. Export figure
+# ------------------------------------------------------------
+
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure8_taxon_context_combined.pdf"
+  ),
+  plot = figure8,
+  width = 19,
+  height = 11,
+  units = "in",
+  device = grDevices::cairo_pdf
+)
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure8_taxon_context_combined.png"
+  ),
+  plot = figure8,
+  width = 19,
+  height = 11,
+  units = "in",
+  dpi = 300,
+  bg = "white"
+)
+
+
+```
+
+
+
+
+## 7.2 Routine mono-/polymicrobial classification by body site
+
+This is a cohort descriptor and should ultimately be cited in Table 1/Table S1.
+
+```{r tx7-epcr-by-site}
+# cx_type_by_site <- cx_epcr_class %>%
+#   dplyr::count(
+#     specimen,
+#     epcr_complexity,
+#     name = "n"
+#   ) %>%
+#   dplyr::group_by(specimen) %>%
+#   dplyr::mutate(
+#     N_site = sum(n),
+#     pct = 100 * n / N_site
+#   ) %>%
+#   dplyr::ungroup()
+# 
+# cx_type_by_site_wide <- cx_type_by_site %>%
+#   dplyr::mutate(
+#     cell = sprintf(
+#   "%d (%.1f%%)",
+#   n,
+#   pct
+# )
+#   ) %>%
+#   dplyr::select(
+#     specimen,
+#     N_site,
+#     epcr_complexity,
+#     cell
+#   ) %>%
+#   tidyr::pivot_wider(
+#     names_from = epcr_complexity,
+#     values_from = cell,
+#     values_fill = "0 (0.0)"
+#   ) %>%
+#   dplyr::arrange(
+#     dplyr::desc(N_site)
+#   )
+# 
+# cx_type_by_site_wide
+# 
+# writexl::write_xlsx(
+#   list(
+#     infection_type_by_site = cx_type_by_site_wide,
+#     long = cx_type_by_site
+#   ),
+#   file.path(dir_tab, "TableS1b_infection_type_by_site.xlsx")
+# )
+
+
+
+# 7.2 Routine ePCR result by anatomical site
+
+cx_epcr_site <- cx_epcr_class %>%
+  dplyr::select(
+    SampleID,
+    group_code,
+    epcr_complexity
+  ) %>%
+  dplyr::left_join(
+    tx7_site_context,
+    by = "SampleID",
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::mutate(
+    body_site_reporting = dplyr::case_when(
+      is.na(body_site) | trimws(body_site) == "" ~
+        "Not classified",
+      TRUE ~ body_site
+    )
+  )
+
+stopifnot(
+  nrow(cx_epcr_site) == 269L,
+  !anyNA(cx_epcr_site$classification_source)
+)
+
+# Show how much of each site distribution comes from
+# direct curation versus exact-derived mapping.
+cx_epcr_site_coverage <- cx_epcr_site %>%
+  dplyr::count(
+    body_site_reporting,
+    classification_source,
+    name = "n"
+  )
+
+print(cx_epcr_site_coverage, n = Inf)
+
+cx_type_by_site <- cx_epcr_site %>%
+  dplyr::count(
+    body_site_reporting,
+    epcr_complexity,
+    name = "n"
+  ) %>%
+  dplyr::group_by(body_site_reporting) %>%
+  dplyr::mutate(
+    N_site = sum(n),
+    pct = 100 * n / N_site
+  ) %>%
+  dplyr::ungroup()
+
+cx_type_by_site_wide <- cx_type_by_site %>%
+  dplyr::mutate(
+    cell = sprintf("%d (%.1f%%)", n, pct)
+  ) %>%
+  dplyr::select(
+    body_site_reporting,
+    N_site,
+    epcr_complexity,
+    cell
+  ) %>%
+  tidyr::pivot_wider(
+    names_from = epcr_complexity,
+    values_from = cell,
+    values_fill = "0 (0.0)"
+  ) %>%
+  dplyr::arrange(dplyr::desc(N_site))
+
+print(cx_type_by_site_wide, n = Inf)
+
+writexl::write_xlsx(
+  list(
+    infection_type_by_site = cx_type_by_site_wide,
+    long = cx_type_by_site,
+    metadata_coverage = cx_epcr_site_coverage
+  ),
+  file.path(
+    dir_tab,
+    "TableS1b_infection_type_by_site1.xlsx"
+  )
+)
+
+```
+
+## 7.3 Does 16S plus expert adjudication change inferred infection complexity?
+
+```{r tx7-reclassification}
+
+# Reuse the frozen conservative infection-complexity analysis
+cx_tbl <- tx_sample_meta %>%
+  dplyr::select(
+    SampleID,
+    sample_label,
+    group_code,
+    group_label,
+    patient_key
+  ) %>%
+  dplyr::left_join(
+    tx7_site_context,
+    by = "SampleID",
+    relationship = "many-to-one"
+  ) %>%
+
+  dplyr::left_join(
+
+    cx_complexity_frozen %>%
+      dplyr::select(
+        SampleID,
+        ePCR_group,
+        n_16S_taxa,
+        n_Q1_evaluated,
+        n_Q1_resolved,
+        n_Q1_pathogens,
+        n_Q1_contaminants,
+        n_Q1_unresolved,
+        min_possible_pathogens,
+        max_possible_pathogens,
+        pathogen_presence,
+        complexity_binary,
+        complexity_status
+      ),
+
+    by = "SampleID"
+  ) %>%
+
+  dplyr::mutate(
+
+    epcr_complexity = factor(
+      dplyr::case_when(
+
+        group_code == "ePCR_neg" ~
+          "ePCR negative",
+
+        group_code == "ePCR_pos" ~
+          "ePCR monomicrobial",
+
+        group_code == "PolyM_WR" ~
+          "Polymicrobial — reference available",
+
+        group_code == "PolyM_NR" ~
+          "Polymicrobial — uninterpretable",
+
+        TRUE ~
+          NA_character_
+      ),
+      levels = CX_EPCR_LEVELS
+    ),
+
+    ngs_complexity = factor(
+      complexity_binary,
+      levels = CX_NGS_LEVELS
+    ),
+
+    adjudicated =
+      !is.na(complexity_binary),
+
+    raw_16S_complexity =
+      dplyr::case_when(
+        n_16S_taxa == 0 ~ "No taxon",
+        n_16S_taxa == 1 ~ "1 taxon",
+        n_16S_taxa >= 2 ~ "≥2 taxa",
+        TRUE ~ NA_character_
+      )
+  )
+
+stopifnot(
+  !anyDuplicated(cx_tbl$SampleID),
+
+  all(
+  cx_tbl$group_code[!is.na(cx_tbl$ePCR_group)] ==
+    cx_tbl$ePCR_group[!is.na(cx_tbl$ePCR_group)]
+),
+
+  all(
+    na.omit(
+      as.character(
+        cx_tbl$complexity_binary
+      )
+    ) %in%
+      c(
+        "Non-polymicrobial",
+        "Polymicrobial"
+      )
+  )
+)
+
+# Coverage / indeterminate audit
+cx_coverage <- cx_tbl %>%
+  dplyr::summarise(
+
+    n_total =
+      dplyr::n(),
+
+    n_with_Q1 = sum(n_Q1_evaluated > 0, na.rm = TRUE),
+
+    n_classifiable =
+      sum(
+        !is.na(
+          complexity_binary
+        )
+      ),
+
+    n_indeterminate = sum(
+  n_Q1_evaluated > 0 &
+    is.na(complexity_binary),
+  na.rm = TRUE
+)
+      )
+  
+# A. ePCR monomicrobial -> expert-derived polymicrobial
+cx_mono_base <- cx_tbl %>%
+  dplyr::filter(
+    group_code == "ePCR_pos",
+    !is.na(
+      complexity_binary
+    )
+  )
+
+cx_mono_to_poly <- prop_ci(
+  sum(
+    cx_mono_base$complexity_binary ==
+      "Polymicrobial"
+  ),
+  nrow(
+    cx_mono_base
+  )
+)
+
+# B. PolyM_WR -> expert-derived non-polymicrobial
+
+cx_poly_wr_base <- cx_tbl %>%
+  dplyr::filter(
+    group_code == "PolyM_WR",
+    !is.na(
+      complexity_binary
+    )
+  )
+
+cx_poly_wr_to_nonpoly <- prop_ci(
+  sum(
+    cx_poly_wr_base$complexity_binary ==
+      "Non-polymicrobial"
+  ),
+  nrow(
+    cx_poly_wr_base
+  )
+)
+
+# C. PolyM_NR -> expert-derived non-polymicrobial
+cx_poly_nr_base <- cx_tbl %>%
+  dplyr::filter(
+    group_code == "PolyM_NR",
+    !is.na(
+      complexity_binary
+    )
+  )
+
+cx_poly_nr_to_nonpoly <- prop_ci(
+  sum(
+    cx_poly_nr_base$complexity_binary ==
+      "Non-polymicrobial"
+  ),
+  nrow(
+    cx_poly_nr_base
+  )
+)
+
+# D. ePCR-negative -> >=1 adjudicated pathogen
+# Denominator:
+# specimens with >=1 resolved Q1 evaluation
+cx_neg_base <- cx_tbl %>%
+  dplyr::filter(
+    group_code == "ePCR_neg",
+    n_Q1_resolved > 0
+  )
+
+cx_neg_to_path <- prop_ci(
+  sum(
+    cx_neg_base$n_Q1_pathogens >= 1
+  ),
+  nrow(
+    cx_neg_base
+  )
+)
+
+# Patient-level sensitivity:
+# ePCR monomicrobial -> polymicrobial
+cx_patient_mono <- cx_mono_base %>%
+  dplyr::group_by(
+    patient_key
+  ) %>%
+  dplyr::summarise(
+    any_reclassified =
+      any(
+        complexity_binary ==
+          "Polymicrobial"
+      ),
+    .groups = "drop"
+  )
+
+cx_mono_to_poly_patient <- prop_ci(
+  sum(
+    cx_patient_mono$any_reclassified
+  ),
+  nrow(
+    cx_patient_mono
+  )
+)
+
+
+#cx_reclass_by_site measures how frequently ePCR-monomicrobial specimens are reclassified as polymicrobial, stratified by anatomical site.
+
+cx_reclass_by_site <- cx_mono_base %>%
+  dplyr::filter(
+    !is.na(body_site),
+    trimws(body_site) != "",
+    body_site != "Unknown"
+  ) %>%
+  dplyr::group_by(body_site) %>%
+  dplyr::summarise(
+    N = dplyr::n(),
+    x = sum(complexity_binary == "Polymicrobial"),
+    n_professor_curated =
+      sum(classification_source == "professor_curated"),
+    n_additional_metadata = sum(
+  classification_source == "additional_metadata_71",
+  na.rm = TRUE
+),
+    .groups = "drop"
+  ) %>%
+  dplyr::rowwise() %>%
+  dplyr::mutate(
+    ci = list(prop_ci(x, N))
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(
+    pct = purrr::map_dbl(ci, "est"),
+    lo = purrr::map_dbl(ci, "lo"),
+    hi = purrr::map_dbl(ci, "hi")
+  ) %>%
+  dplyr::select(-ci)
+
+print(cx_reclass_by_site, n = Inf)
+
+
+# Raw taxon count versus clinical adjudication
+# Sensitivity / descriptive only
+cx_raw_vs_adjudicated <- cx_tbl %>%
+  dplyr::filter(
+    !is.na(
+      complexity_binary
+    )
+  ) %>%
+  dplyr::count(
+    epcr_complexity,
+    raw_16S_complexity,
+    complexity_binary,
+    name = "n"
+  )
+
+# PRIMARY paired mono/poly comparison
+#
+# Only routine groups with interpretable organism-level
+# mono/poly classification:
+#   ePCR_pos  = monomicrobial
+#   PolyM_WR  = polymicrobial
+sx_paired <- cx_tbl %>%
+
+  dplyr::filter(
+
+    group_code %in%
+      c(
+        "ePCR_pos",
+        "PolyM_WR"
+      ),
+
+    !is.na(
+      complexity_binary
+    )
+  ) %>%
+
+  dplyr::mutate(
+
+    routine_multi =
+      group_code ==
+        "PolyM_WR",
+
+    ngs_multi =
+      complexity_binary ==
+        "Polymicrobial"
+  )
+
+sx_tab <- table(
+
+  routine =
+    factor(
+      sx_paired$routine_multi,
+      levels =
+        c(
+          FALSE,
+          TRUE
+        ),
+      labels =
+        c(
+          "Routine monomicrobial",
+          "Routine polymicrobial"
+        )
+    ),
+
+  sequencing =
+    factor(
+      sx_paired$ngs_multi,
+      levels =
+        c(
+          FALSE,
+          TRUE
+        ),
+      labels =
+        c(
+          "Expert-inferred non-polymicrobial",
+          "Expert-inferred polymicrobial"
+        )
+    )
+)
+
+sx_tab
+sx_up <- unname(
+  sx_tab[
+    "Routine monomicrobial",
+    "Expert-inferred polymicrobial"
+  ]
+)
+
+sx_down <- unname(
+  sx_tab[
+    "Routine polymicrobial",
+    "Expert-inferred non-polymicrobial"
+  ]
+)
+
+sx_mcnemar_p <- if (
+  sx_up + sx_down > 0
+) {
+
+  stats::binom.test(
+    sx_up,
+    sx_up + sx_down,
+    p = 0.5
+  )$p.value
+
+} else {
+
+  NA_real_
+}
+
+
+sx_mcnemar <- tibble::tibble(
+
+  n_pairs =
+    sum(
+      sx_tab
+    ),
+
+  mono_to_poly =
+    sx_up,
+
+  poly_to_nonpoly =
+    sx_down,
+
+  exact_mcnemar_p =
+    sx_mcnemar_p
+)
+
+
+sx_mcnemar
+
+# Context sensitivity:
+# does interpretation of a focal taxon differ when another
+# adjudicated pathogen is present?
+sx_context <- tx_exp %>%
+
+  dplyr::filter(
+    n_raw_matches == 1,
+    Verdict_lab %in%
+      c(
+        "Pathogen",
+        "Contaminant"
+      )
+  ) %>%
+
+  dplyr::group_by(
+    SampleID
+  ) %>%
+
+  dplyr::mutate(
+
+    n_pathogens_in_specimen =
+      sum(
+        Verdict_lab ==
+          "Pathogen"
+      ),
+
+    n_other_pathogens =
+      n_pathogens_in_specimen -
+        as.integer(
+          Verdict_lab ==
+            "Pathogen"
+        ),
+
+    context =
+      dplyr::if_else(
+        n_other_pathogens >= 1,
+        "Another adjudicated pathogen present",
+        "No other adjudicated pathogen"
+      )
+  ) %>%
+
+  dplyr::ungroup() %>%
+
+  dplyr::group_by(
+    Taxon_16S,
+    context
+  ) %>%
+
+  dplyr::summarise(
+
+    n_resolved =
+      dplyr::n(),
+
+    n_pathogen =
+      sum(
+        Verdict_lab ==
+          "Pathogen"
+      ),
+
+    pathogen_pct =
+      100 *
+        n_pathogen /
+        n_resolved,
+
+    .groups = "drop"
+  )
+
+# Print manuscript values
+cat(
+  "\n--- Section 7 key results ---\n"
+)
+
+cat(
+  "ePCR monomicrobial -> expert polymicrobial: ",
+  cx_mono_to_poly$label,
+  "\n",
+  sep = ""
+)
+
+cat(
+  "PolyM_WR -> expert non-polymicrobial: ",
+  cx_poly_wr_to_nonpoly$label,
+  "\n",
+  sep = ""
+)
+
+cat(
+  "PolyM_NR -> expert non-polymicrobial: ",
+  cx_poly_nr_to_nonpoly$label,
+  "\n",
+  sep = ""
+)
+
+cat(
+  "ePCR-negative -> >=1 adjudicated pathogen: ",
+  cx_neg_to_path$label,
+  "\n",
+  sep = ""
+)
+
+cat(
+  "Primary paired exact McNemar: N=",
+  sx_mcnemar$n_pairs,
+  "; mono->poly=",
+  sx_mcnemar$mono_to_poly,
+  "; poly->non-poly=",
+  sx_mcnemar$poly_to_nonpoly,
+  "; p=",
+  format(
+    sx_mcnemar$exact_mcnemar_p,
+    scientific = TRUE,
+    digits = 4
+  ),
+  "\n",
+  sep = ""
+)
+
+cx_coverage
+
+cx_mono_to_poly
+cx_poly_wr_to_nonpoly
+cx_poly_nr_to_nonpoly
+cx_neg_to_path
+
+sx_tab
+sx_mcnemar
+
+
+
+```
+# Audit the four discrepant specimens using original taxonomy
+# No changes to sequencing data or expert Q1 verdicts
+
+```{r tx7-audit-original-taxonomy}
+
+
+discrepant_ids7 <- c(
+  "PolyM_WR_6728",
+  "PolyM_WR_3433",
+  "PolyM_NR_2985",
+  "Ep_5733"
+)
+
+stopifnot(
+  exists("sample_tbl"),
+  exists("cx_tbl"),
+  exists("tx_det_display")
+)
+
+# Recover original Genus/Species assignments.
+# tx_det is created in Section 6, but is not currently
+# included in the exported Section 6 bridge.
+
+if (exists("tx_det")) {
+
+  original_taxa7 <- tx_det
+
+} else if (
+  exists("detections") &&
+  exists("make_taxon_label_tx")
+) {
+
+  original_taxa7 <- detections %>%
+    dplyr::mutate(
+      SampleID = as.character(SampleID),
+      Taxon_16S = make_taxon_label_tx(
+        Genus, Species
+      )
+    )
+
+} else {
+
+  stop(
+    "Original taxonomy is not available. ",
+    "Run Section 6 in the same R session, ",
+    "or load its original detections and taxonomy helper."
+  )
+}
+
+original_taxa7 <- original_taxa7 %>%
+  dplyr::mutate(
+    SampleID = as.character(SampleID),
+    Genus = as.character(Genus),
+    Species = as.character(Species),
+    Taxon_16S = as.character(Taxon_16S)
+  ) %>%
+  dplyr::filter(
+    SampleID %in% discrepant_ids7
+  )
+
+# A. Compare the counting definitions
+count_audit7 <- original_taxa7 %>%
+  dplyr::group_by(SampleID) %>%
+  dplyr::summarise(
+    n_original_rows = dplyr::n(),
+
+    n_original_pairs =
+      dplyr::n_distinct(Genus, Species),
+
+    n_cleaned_labels =
+      dplyr::n_distinct(Taxon_16S),
+
+    .groups = "drop"
+  ) %>%
+  dplyr::left_join(
+    sample_tbl %>%
+      dplyr::transmute(
+        SampleID = as.character(SampleID),
+        n_sample_tbl = as.integer(n_taxa)
+      ),
+    by = "SampleID"
+  ) %>%
+  dplyr::left_join(
+    cx_tbl %>%
+      dplyr::select(
+        SampleID,
+        n_16S_taxa
+      ),
+    by = "SampleID"
+  ) %>%
+  dplyr::arrange(SampleID)
+
+print(count_audit7, n = Inf, width = Inf)
+
+# B. Which original assignments share a cleaned label?
+taxonomy_collisions7 <- original_taxa7 %>%
+  dplyr::distinct(
+    SampleID,
+    Genus,
+    Species,
+    Taxon_16S
+  ) %>%
+  dplyr::group_by(
+    SampleID,
+    Taxon_16S
+  ) %>%
+  dplyr::filter(
+    dplyr::n() > 1
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(
+    SampleID,
+    Taxon_16S,
+    Genus,
+    Species
+  )
+
+cat("\nOriginal assignments sharing a display label:\n")
+print(taxonomy_collisions7, n = Inf, width = Inf)
+
+# C. Print every original taxon for the four specimens
+original_taxonomy_review7 <- original_taxa7 %>%
+  dplyr::select(
+    SampleID,
+    Genus,
+    Species,
+    Taxon_16S,
+    dplyr::any_of(c("reads", "rel_ab_pct"))
+  ) %>%
+  dplyr::arrange(
+    SampleID,
+    Genus,
+    Species
+  )
+
+print(original_taxonomy_review7, n = Inf, width = Inf)
+
+
+# D. Export reproducible audit
+writexl::write_xlsx(
+  list(
+    Count_comparison = count_audit7,
+    Label_collisions = taxonomy_collisions7,
+    Original_taxonomy = original_taxonomy_review7
+  ),
+  file.path(
+    dir_tab,
+    "Figure7_original_taxonomy_audit.xlsx"
+  )
+)
+
+```
+
+# FIGURE 7 — Mono-/polymicrobial findings by anatomical site(Source populations)
+# Routine ePCR vs raw 16S vs expert adjudication
+
+
+```{r tx7-complexity-site-populations}
+
+
+stopifnot(
+  exists("cx_tbl"),
+  exists("tx_det_display"),
+  exists("tx_universe"),
+  !anyDuplicated(cx_tbl$SampleID)
+)
+
+# Retained-read specimens with updated annotations
+cx_site_data <- cx_tbl %>%
+  dplyr::filter(
+    classification_source %in% c(
+      "professor_curated",
+      "additional_metadata_71"
+    )
+  ) %>%
+  dplyr::mutate(
+    SampleID = as.character(SampleID),
+    group_code = as.character(group_code),
+    body_site = trimws(as.character(body_site)),
+    body_site = dplyr::if_else(
+      is.na(body_site) | body_site == "",
+      "Unknown",
+      body_site
+    )
+  )
+
+# Verify population by exact specimen IDs
+stopifnot(
+  !anyDuplicated(cx_site_data$SampleID),
+  setequal(
+    cx_site_data$SampleID,
+    tx_universe$SampleID
+  )
+)
+
+
+# Raw 16S taxon counts consistent with Section 4
+# Uses original sequencing counts from sample_tbl.
+cx_all_raw_counts <- sample_tbl %>%
+  dplyr::transmute(
+    SampleID = as.character(SampleID),
+    n_16S_taxa_all = as.integer(n_taxa)
+  ) %>%
+  dplyr::filter(
+    SampleID %in% cx_site_data$SampleID
+  )
+
+stopifnot(
+  !anyDuplicated(cx_all_raw_counts$SampleID),
+  setequal(
+    cx_all_raw_counts$SampleID,
+    cx_site_data$SampleID
+  ),
+  !anyNA(cx_all_raw_counts$n_16S_taxa_all),
+  all(cx_all_raw_counts$n_16S_taxa_all > 0)
+)
+
+cx_site_data <- cx_site_data %>%
+  dplyr::left_join(
+    cx_all_raw_counts,
+    by = "SampleID",
+    relationship = "one-to-one"
+  )
+
+# Verify agreement with frozen Section 4 counts
+cx_count_audit <- cx_site_data %>%
+  dplyr::filter(
+    !is.na(n_16S_taxa),
+    n_16S_taxa != n_16S_taxa_all
+  )
+
+print(cx_count_audit, n = Inf)
+
+stopifnot(nrow(cx_count_audit) == 0L)
+
+cat(
+  "Specimens with original 16S counts:",
+  nrow(cx_site_data),
+  "\n"
+)
+
+
+# Audit whether the independent raw count agrees with
+# the original frozen count where both are available.
+cx_count_audit <- cx_site_data %>%
+  dplyr::filter(
+    !is.na(n_16S_taxa),
+    !is.na(n_16S_taxa_all),
+    n_16S_taxa != n_16S_taxa_all
+  ) %>%
+  dplyr::select(
+    SampleID,
+    n_16S_taxa,
+    n_16S_taxa_all
+  )
+
+print(cx_count_audit, n = Inf)
+
+
+
+# A. Routine ePCR
+# Exclude ePCR-negative from mono/poly categorisation
+cx_routine_site <- cx_site_data %>%
+  dplyr::filter(
+    group_code %in% c(
+      "ePCR_pos",
+      "PolyM_WR",
+      "PolyM_NR"
+    )
+  ) %>%
+  dplyr::transmute(
+    SampleID,
+    body_site,
+    method = "A. Routine ePCR/Sanger",
+    complexity = dplyr::if_else(
+      group_code == "ePCR_pos",
+      "Non-polymicrobial",
+      "Polymicrobial"
+    )
+  )
+
+
+# B. Raw 16S — all retained-read specimens
+cx_raw_site <- cx_site_data %>%
+  dplyr::filter(
+    !is.na(n_16S_taxa_all),
+    n_16S_taxa_all >= 1
+  ) %>%
+  dplyr::transmute(
+    SampleID,
+    body_site,
+    method = "B. Raw 16S detections",
+    complexity = dplyr::if_else(
+      n_16S_taxa_all >= 2,
+      "Polymicrobial",
+      "Non-polymicrobial"
+    )
+  )
+
+
+# C. Frozen expert classification
+# No predictions for unreviewed specimens
+cx_expert_complexity_site <- cx_site_data %>%
+  dplyr::filter(
+    !is.na(complexity_binary)
+  ) %>%
+  dplyr::transmute(
+    SampleID,
+    body_site,
+    method = "C. 16S + expert adjudication",
+    complexity = as.character(complexity_binary)
+  )
+
+stopifnot(
+  all(
+    cx_expert_complexity_site$complexity %in% c(
+      "Non-polymicrobial",
+      "Polymicrobial"
+    )
+  )
+)
+
+
+# Population audit
+figure7_population <- tibble::tibble(
+  method = c(
+    "A. Routine ePCR/Sanger",
+    "B. Raw 16S detections",
+    "C. 16S + expert adjudication"
+  ),
+  n_evaluable = c(
+    nrow(cx_routine_site),
+    nrow(cx_raw_site),
+    nrow(cx_expert_complexity_site)
+  ),
+  n_not_evaluable = nrow(cx_site_data) - n_evaluable
+)
+
+print(figure7_population, n = Inf)
+
+# Verify exact eligibility, not a hard-coded population size
+expected_routine_ids <- cx_site_data %>%
+  dplyr::filter(
+    group_code %in% c(
+      "ePCR_pos",
+      "PolyM_WR",
+      "PolyM_NR"
+    )
+  ) %>%
+  dplyr::pull(SampleID)
+
+expected_expert_ids <- cx_site_data %>%
+  dplyr::filter(!is.na(complexity_binary)) %>%
+  dplyr::pull(SampleID)
+
+stopifnot(
+  setequal(
+    cx_routine_site$SampleID,
+    expected_routine_ids
+  ),
+  setequal(
+    cx_raw_site$SampleID,
+    cx_site_data$SampleID
+  ),
+  setequal(
+    cx_expert_complexity_site$SampleID,
+    expected_expert_ids
+  )
+)
+
+cx_site_comparison <- dplyr::bind_rows(
+  cx_routine_site,
+  cx_raw_site,
+  cx_expert_complexity_site
+) %>%
+  dplyr::mutate(
+    method = factor(
+      method,
+      levels = figure7_population$method
+    ),
+    complexity = factor(
+      complexity,
+      levels = c(
+        "Non-polymicrobial",
+        "Polymicrobial"
+      )
+    )
+  )
+
+stopifnot(
+  !anyDuplicated(
+    cx_site_comparison[c("SampleID", "method")]
+  ),
+  nrow(cx_site_comparison) ==
+    sum(figure7_population$n_evaluable)
+)
+
+readr::write_tsv(
+  figure7_population,
+  file.path(
+    dir_tab,
+    "Figure7_population_audit.tsv"
+  )
+)
+
+```
+# FIGURE 7 — Mono-/polymicrobial findings by anatomical site
+
+```{r tx7-complexity-by-anatomical-site}
+
+method_levels7 <- levels(cx_site_comparison$method)
+
+complexity_levels7 <- c(
+  "Non-polymicrobial",
+  "Polymicrobial"
+)
+
+# Actual anatomical-site denominators by method
+cx_site_n <- cx_site_comparison %>%
+  dplyr::count(
+    method,
+    body_site,
+    name = "N_site"
+  )
+
+cx_site_summary <- cx_site_comparison %>%
+  dplyr::count(
+    method,
+    body_site,
+    complexity,
+    name = "n"
+  ) %>%
+  tidyr::complete(
+    tidyr::nesting(method, body_site),
+    complexity = factor(
+      complexity_levels7,
+      levels = complexity_levels7
+    ),
+    fill = list(n = 0L)
+  ) %>%
+  dplyr::left_join(
+    cx_site_n,
+    by = c("method", "body_site"),
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::mutate(
+    proportion = n / N_site,
+    percent = 100 * proportion,
+    label = dplyr::if_else(
+      proportion >= 0.12,
+      sprintf("%.0f%%", percent),
+      ""
+    )
+  )
+
+# Explicitly check the partition within each site and method
+partition_check7 <- cx_site_summary %>%
+  dplyr::group_by(method, body_site) %>%
+  dplyr::summarise(
+    n_sum = sum(n),
+    N_site = dplyr::first(N_site),
+    proportion_sum = sum(proportion),
+    .groups = "drop"
+  )
+
+stopifnot(
+  all(partition_check7$n_sum == partition_check7$N_site),
+  all(abs(partition_check7$proportion_sum - 1) < 1e-10)
+)
+
+# Check the site totals against the independent audit
+method_total_check7 <- cx_site_n %>%
+  dplyr::group_by(method) %>%
+  dplyr::summarise(
+    n_from_sites = sum(N_site),
+    .groups = "drop"
+  ) %>%
+  dplyr::left_join(
+    figure7_population,
+    by = "method"
+  )
+
+stopifnot(
+  all(
+    method_total_check7$n_from_sites ==
+      method_total_check7$n_evaluable
+  )
+)
+
+print(method_total_check7, n = Inf)
+
+# Site order: highest retained-read specimen count first
+site_order7 <- cx_site_data %>%
+  dplyr::count(body_site, sort = TRUE) %>%
+  dplyr::pull(body_site)
+
+cx_site_summary <- cx_site_summary %>%
+  dplyr::mutate(
+    body_site = factor(
+      body_site,
+      levels = rev(site_order7)
+    )
+  )
+
+cx_site_n <- cx_site_n %>%
+  dplyr::mutate(
+    body_site = factor(
+      body_site,
+      levels = rev(site_order7)
+    )
+  )
+
+# Save individual classification rows and population summaries
+writexl::write_xlsx(
+  list(
+    Site_summary = cx_site_summary %>%
+      dplyr::mutate(
+        method = as.character(method),
+        body_site = as.character(body_site),
+        complexity = as.character(complexity)
+      ),
+    Population_audit = figure7_population,
+    Specimen_classifications = cx_site_comparison %>%
+      dplyr::mutate(
+        method = as.character(method),
+        complexity = as.character(complexity)
+      ),
+    Partition_check = partition_check7
+  ),
+  file.path(
+    dir_tab,
+    "TableS_mono_polymicrobial_by_site.xlsx"
+  )
+)
+
+# CMI-style plot
+figure7 <- ggplot2::ggplot(
+  cx_site_summary,
+  ggplot2::aes(
+    x = proportion,
+    y = body_site,
+    fill = complexity
+  )
+) +
+  ggplot2::geom_col(
+    width = 0.70,
+    colour = "white",
+    linewidth = 0.25
+  ) +
+  ggplot2::geom_text(
+    ggplot2::aes(label = label),
+    position = ggplot2::position_stack(vjust = 0.5),
+    size = 3.1,
+    colour = "white",
+    fontface = "bold"
+  ) +
+  ggplot2::geom_text(
+    data = cx_site_n,
+    ggplot2::aes(
+      x = 1.035,
+      y = body_site,
+      label = paste0("n=", N_site)
+    ),
+    inherit.aes = FALSE,
+    hjust = 0,
+    size = 3.0,
+    colour = "grey25"
+  ) +
+  ggplot2::facet_wrap(
+    ~ method,
+    nrow = 1
+  ) +
+  ggplot2::scale_fill_manual(
+    values = c(
+      "Non-polymicrobial" = "#4C91B8",
+      "Polymicrobial" = "#C4535E"
+    ),
+    drop = FALSE
+  ) +
+  ggplot2::scale_x_continuous(
+    breaks = c(0, 0.25, 0.5, 0.75, 1),
+    labels = scales::percent_format(accuracy = 1),
+    limits = c(0, 1.23),
+    expand = c(0, 0)
+  ) +
+  ggplot2::labs(
+    title = "Mono- and polymicrobial findings by anatomical site",
+    subtitle = paste(
+      "Routine ePCR/Sanger, raw 16S detections,",
+      "and expert-adjudicated findings"
+    ),
+    x = "Proportion of evaluable specimens",
+    y = NULL,
+    fill = NULL,
+    caption = paste(
+      "Denominators are method- and site-specific.",
+      "Routine ePCR excludes ePCR-negative specimens;",
+      "expert classification includes only classifiable Q1 specimens.",
+      "Raw 16S categories reflect numbers of taxa, not pathogen status."
+    )
+  ) +
+  ggplot2::theme_classic(base_size = 12) +
+  ggplot2::theme(
+    plot.title = ggplot2::element_text(
+      face = "bold", size = 14
+    ),
+    strip.background = ggplot2::element_blank(),
+    strip.text = ggplot2::element_text(
+      face = "bold", size = 11
+    ),
+    panel.spacing.x = grid::unit(1.2, "lines"),
+    legend.position = "bottom",
+    axis.text.y = ggplot2::element_text(size = 10),
+    plot.caption = ggplot2::element_text(
+      size = 8.5, hjust = 0
+    ),
+    plot.caption.position = "plot"
+  )
+
+print(figure7)
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure7_mono_polymicrobial_by_site.pdf"
+  ),
+  plot = figure7,
+  width = 14,
+  height = 7,
+  units = "in",
+  device = grDevices::cairo_pdf
+)
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure7_mono_polymicrobial_by_site.png"
+  ),
+  plot = figure7,
+  width = 14,
+  height = 7,
+  units = "in",
+  dpi = 300,
+  bg = "white"
+)
+
+```
+
+
+### Figure 6. Adjudicated pathogens by body site and change in inferred infection complexity
+
+```{r tx7-figure6, fig.width=7.09, fig.height=5.3}
+
+if (!exists("tx_label_lookup")) {
+  stop(
+    "Figure 6 requires `tx_label_lookup` from the Section 6 bridge."
+  )
+}
+
+tx_display_labels <- tx_label_lookup %>%
+  dplyr::distinct(
+    Taxon_16S,
+    Taxon_display
+  ) %>%
+  tibble::deframe()
+
+
+taxon_display_fun <- function(x) {
+
+  y <- unname(
+    tx_display_labels[
+      as.character(x)
+    ]
+  )
+
+  y[
+    is.na(y) |
+      y == ""
+  ] <- as.character(x)[
+    is.na(y) |
+      y == ""
+  ]
+
+  y
+}
+
+# PANEL A
+# Distribution of adjudicated pathogens by body site
+CX_MIN_SITE_N <- 5L
+
+
+# Top pathogen taxa overall
+fig6a_taxa <- cx_pathogen_total %>%
+  dplyr::slice_head(
+    n = TX_FIG6_N_SHOW
+  ) %>%
+  dplyr::pull(
+    Taxon_16S
+  )
+
+fig6a_order <- cx_pathogen_total %>%
+  dplyr::filter(
+    Taxon_16S %in% fig6a_taxa
+  ) %>%
+  dplyr::arrange(
+    total_specimens
+  ) %>%
+  dplyr::pull(
+    Taxon_16S
+  )
+
+
+# Main figure: require a reasonable site denominator.
+# All sites remain available in supplementary/source data.
+fig6a_site_keep <- cx_site_denom %>%
+  dplyr::filter(
+    N_specimens_adjudicated >=
+      CX_MIN_SITE_N
+  )
+
+
+fig6a_site_order <- fig6a_site_keep %>%
+  dplyr::arrange(
+    dplyr::desc(
+      N_specimens_adjudicated
+    )
+  ) %>%
+  dplyr::pull(
+    body_site
+  )
+
+
+# Put site denominator directly in the x-axis label
+
+fig6a_site_lab <- cx_site_denom %>%
+  dplyr::mutate(
+    label = sprintf(
+      "%s\n(n=%d)",
+      body_site,
+      N_specimens_adjudicated
+    )
+  ) %>%
+  dplyr::select(body_site, label) %>%
+  tibble::deframe()
+
+fig6a_dat <- cx_by_site %>%
+  dplyr::filter(
+    Taxon_16S %in% fig6a_taxa
+  ) %>%
+  dplyr::semi_join(
+    fig6a_site_keep,
+    by = "body_site"
+  ) %>%
+  dplyr::mutate(
+    Taxon_16S = factor(
+      Taxon_16S,
+      levels = fig6a_order
+    ),
+    body_site = factor(
+      body_site,
+      levels = fig6a_site_order
+    )
+  )
+
+p6a <- ggplot2::ggplot(
+  fig6a_dat,
+  ggplot2::aes(
+    x = body_site,
+    y = Taxon_16S
+  )
+) +
+
+  ggplot2::geom_point(
+    ggplot2::aes(
+      size = n_specimens,
+      colour = pct_of_site
+    ),
+    alpha = 0.88
+  ) +
+
+  ggplot2::scale_y_discrete(
+    labels = taxon_display_fun
+  ) +
+
+  ggplot2::scale_x_discrete(
+    labels =
+      fig6a_site_lab[
+        fig6a_site_order
+      ]
+  ) +
+
+  ggplot2::scale_size_area(
+    max_size = 4.5,
+    name = "Specimens, n"
+  ) +
+
+  ggplot2::scale_colour_viridis_c(
+    option = "C",
+    name = "Specimens with\npathogen, %"
+  ) +
+
+  ggplot2::labs(
+    x = NULL,
+    y = NULL,
+    title =
+      "Where adjudicated pathogens were found",
+    subtitle =
+      paste0(
+        "Top pathogen taxa; prevalence among adjudicated ",
+        "specimens at each site"
+      ),
+    caption =
+      sprintf(
+        paste0(
+          "Main panel includes body sites with ≥%d adjudicated ",
+          "specimens; all sites are retained in source data."
+        ),
+        CX_MIN_SITE_N
+      )
+  ) +
+
+  tx_theme() +
+
+  ggplot2::theme(
+    axis.text.x =
+      ggplot2::element_text(
+        angle = 38,
+        hjust = 1,
+        size = 6.5
+      ),
+
+    axis.text.y =
+      ggplot2::element_text(
+        face = "italic",
+        size = 6.5
+      ),
+
+    panel.grid.major =
+      ggplot2::element_line(
+        colour = "grey94",
+        linewidth = 0.2
+      ),
+
+    legend.position = "right",
+
+    plot.caption =
+      ggplot2::element_text(
+        size = 6.5,
+        colour = "grey35",
+        hjust = 0
+      ),
+
+    plot.margin =
+      ggplot2::margin(
+        6, 15, 6, 6
+      )
+  )
+
+
+# PANEL B
+# Routine result -> adjudicated 16S infection complexity
+# Only shorten labels FOR PLOTTING.
+# Do not change epcr_complexity itself because it is used
+# elsewhere in the statistical analysis.
+fig6b_dat <- cx_tbl %>%
+
+  dplyr::filter(
+    !is.na(
+      complexity_binary
+    ),
+    !is.na(
+      epcr_complexity
+    )
+  ) %>%
+
+  dplyr::mutate(
+
+    epcr_complexity_plot =
+      dplyr::recode(
+        as.character(
+          epcr_complexity
+        ),
+
+        "ePCR negative" =
+          "ePCR negative",
+
+        "ePCR monomicrobial" =
+          "ePCR monomicrobial",
+
+        "Polymicrobial — reference available" =
+          "Polymicrobial,\nreference",
+
+        "Polymicrobial — uninterpretable" =
+          "Polymicrobial,\nuninterpretable"
+      ),
+
+    epcr_complexity_plot =
+      factor(
+        epcr_complexity_plot,
+        levels =
+          c(
+            "ePCR negative",
+            "ePCR monomicrobial",
+            "Polymicrobial,\nreference",
+            "Polymicrobial,\nuninterpretable"
+          )
+      ),
+
+    ngs_complexity =
+      factor(
+        complexity_binary,
+        levels =
+          CX_NGS_LEVELS
+      )
+  ) %>%
+
+  dplyr::count(
+    epcr_complexity_plot,
+    ngs_complexity,
+    name = "n"
+  ) %>%
+
+  dplyr::filter(
+    n > 0
+  )
+
+
+fig6b_headline <- sprintf(
+  paste0(
+    "Among classifiable ePCR-monomicrobial specimens, ",
+    "%s were expert-inferred as polymicrobial"
+  ),
+  cx_mono_to_poly$label
+)
+
+
+if (
+  requireNamespace(
+    "ggalluvial",
+    quietly = TRUE
+  )
+) {
+
+  p6b <- ggplot2::ggplot(
+    fig6b_dat,
+    ggplot2::aes(
+      axis1 = epcr_complexity_plot,
+      axis2 = ngs_complexity,
+      y = n
+    )
+  ) +
+
+    ggalluvial::geom_alluvium(
+      ggplot2::aes(
+        fill = ngs_complexity
+      ),
+      width = 0.25,
+      alpha = 0.75,
+      knot.pos = 0.30
+    ) +
+
+    ggalluvial::geom_stratum(
+      width = 0.25,
+      fill = "grey97",
+      colour = "grey45",
+      linewidth = 0.3
+    ) +
+
+    ggplot2::geom_text(
+      stat =
+        ggalluvial::StatStratum,
+
+      ggplot2::aes(
+        label = paste0(
+          ggplot2::after_stat(
+            stratum
+          ),
+          "\n(n=",
+          ggplot2::after_stat(
+            count
+          ),
+          ")"
+        )
+      ),
+
+      size = 2.05,
+      lineheight = 0.92
+    ) +
+
+    ggplot2::scale_x_discrete(
+      limits = c(
+        "Routine result\n(ePCR / Sanger)",
+        "16S + expert\nadjudication"
+      ),
+      expand =
+        ggplot2::expansion(
+          mult = 0.16
+        )
+    ) +
+
+    ggplot2::scale_fill_manual(
+      values = CX_COL,
+      guide = "none"
+    ) +
+
+    ggplot2::labs(
+      x = NULL,
+      y = "Specimens, n",
+      title =
+        "Change in inferred infection complexity",
+      subtitle =
+        stringr::str_wrap(
+          fig6b_headline,
+          width = 85
+        )
+    ) +
+
+    tx_theme() +
+
+    ggplot2::theme(
+      plot.margin =
+        ggplot2::margin(
+          8, 15, 8, 15
+        )
+    )
+
+} else {
+
+  # Fallback: transition matrix heatmap
+  p6b <- ggplot2::ggplot(
+    fig6b_dat,
+    ggplot2::aes(
+      x = ngs_complexity,
+      y = epcr_complexity_plot,
+      fill = n
+    )
+  ) +
+
+    ggplot2::geom_tile(
+      colour = "white",
+      linewidth = 0.4
+    ) +
+
+    ggplot2::geom_text(
+      ggplot2::aes(
+        label = n
+      ),
+      size = 2.6
+    ) +
+
+    ggplot2::scale_fill_viridis_c(
+      option = "C",
+      name = "Specimens, n"
+    ) +
+
+    ggplot2::labs(
+      x =
+        "16S + expert adjudication",
+      y =
+        "Routine ePCR / Sanger result",
+      title =
+        "Change in inferred infection complexity",
+      subtitle =
+        stringr::str_wrap(
+          fig6b_headline,
+          width = 85
+        )
+    ) +
+
+    tx_theme() +
+
+    ggplot2::theme(
+      axis.text.x =
+        ggplot2::element_text(
+          angle = 20,
+          hjust = 1
+        ),
+      plot.margin =
+        ggplot2::margin(
+          8, 15, 8, 15
+        )
+    )
+}
+
+# Assemble Figure 6
+Figure6_complexity <-
+  p6a /
+  p6b +
+  patchwork::plot_layout(
+    heights = c(
+      1.45,
+      1
+    )
+  ) +
+  patchwork::plot_annotation(
+    tag_levels = "A"
+  )
+
+
+Figure6_complexity
+
+# Save Figure 6
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure6_pathogen_distribution_complexity.pdf"
+  ),
+  Figure6_complexity,
+  width = 190,
+  height = 150,
+  units = "mm",
+  device = grDevices::cairo_pdf
+)
+
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure6_pathogen_distribution_complexity1.png"
+  ),
+  Figure6_complexity,
+  width = 260,
+  height = 230,
+  units = "mm",
+  dpi = 600,
+  bg = "white"
+)
+
+# Figure source data
+# Keep BOTH:
+# - data actually plotted in Figure 6A
+# - complete body-site data, including sites with n < 5
+# Nothing is silently discarded.
+writexl::write_xlsx(
+  list(
+    Figure6A_plotted_sites =
+      fig6a_dat,
+
+    Figure6A_all_sites =
+      cx_by_site,
+
+    Figure6A_site_denominators =
+      cx_site_denom,
+
+    Figure6B_transition =
+      fig6b_dat,
+
+    Figure6B_paired_test =
+      sx_mcnemar,
+
+    Taxon_context_sensitivity =
+      sx_context
+  ),
+  file.path(
+    dir_tab,
+    "Figure6_source_data.xlsx"
+  )
+)
+
+writexl::write_xlsx(
+
+  list(
+
+    per_specimen =
+      cx_tbl,
+
+    coverage =
+      cx_coverage,
+
+    mono_to_poly_by_site =
+      cx_reclass_by_site,
+
+    patient_level =
+      cx_patient_mono,
+
+    raw_vs_adjudicated =
+      cx_raw_vs_adjudicated,
+
+    paired_test =
+      sx_mcnemar,
+
+    context_sensitivity =
+      sx_context
+  ),
+
+  file.path(
+    dir_tab,
+    "Figure6_infection_complexity_source_data.xlsx"
+  )
+)
+```
+
+```{r tx6-tx7-numbers}
+valpoly_numbers_taxa_complexity <- list(
+
+  expert_linkage =
+    tx_link_report,
+
+  prevalence_top =
+    tx_prev %>%
+    dplyr::filter(
+      group_code ==
+        "All clinical"
+    ) %>%
+    dplyr::arrange(
+      dplyr::desc(
+        prev_pct
+      )
+    ) %>%
+    dplyr::slice_head(
+      n = 10
+    ),
+
+  taxon_adjudication =
+    tx_path,
+
+  abundance_OR =
+    tx_abundance_or,
+
+  within_between_sensitivity =
+    tx_within_between_or,
+
+  model_diagnostics =
+    tx_model_diagnostics,
+
+  mono_to_poly =
+    cx_mono_to_poly,
+
+  mono_to_poly_patient =
+    cx_mono_to_poly_patient,
+
+  poly_WR_to_nonpoly =
+    cx_poly_wr_to_nonpoly,
+
+  poly_NR_to_nonpoly =
+    cx_poly_nr_to_nonpoly,
+
+  negative_to_pathogen =
+    cx_neg_to_path,
+
+  reclassification_by_site =
+    cx_reclass_by_site,
+
+  paired_complexity =
+    sx_mcnemar,
+
+  context_stratified =
+    sx_context
+)
+str(
+  valpoly_numbers_taxa_complexity,
+  max.level = 1
+)
+
+```
+```{r}
+cat("\n===== TOP ADJUDICATED PATHOGENS OVERALL =====\n")
+
+print(
+  cx_pathogen_total %>%
+    dplyr::left_join(
+      tx_label_lookup %>%
+        dplyr::select(
+          Taxon_16S,
+          Taxon_display
+        ) %>%
+        dplyr::distinct(),
+      by = "Taxon_16S"
+    ) %>%
+    dplyr::select(
+      Taxon_display,
+      total_specimens
+    ) %>%
+    dplyr::slice_head(n = 15),
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== BODY-SITE DENOMINATORS =====\n")
+
+print(
+  cx_site_denom %>%
+    dplyr::arrange(
+      dplyr::desc(
+        N_specimens_adjudicated
+      )
+    ),
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== MAIN TAXON × BODY-SITE PATTERNS =====\n")
+
+
+print(
+  cx_by_site %>%
+    dplyr::left_join(
+      tx_label_lookup %>%
+        dplyr::select(
+          Taxon_16S,
+          Taxon_display
+        ) %>%
+        dplyr::distinct(),
+      by = "Taxon_16S"
+    ) %>%
+    dplyr::filter(
+      N_specimens_adjudicated >= 5
+    ) %>%
+    dplyr::group_by(body_site) %>%
+    dplyr::slice_max(
+      order_by = n_specimens,
+      n = 5,
+      with_ties = FALSE
+    ) %>%
+    dplyr::ungroup() %>%
+    dplyr::arrange(
+      body_site,
+      dplyr::desc(n_specimens)
+    ) %>%
+    dplyr::select(
+      body_site,
+      Taxon_display,
+      n_specimens,
+      N_specimens_adjudicated,
+      pct_of_site
+    ),
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== COMPLEXITY COVERAGE =====\n")
+
+print(
+  cx_coverage,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== COMPLEXITY TRANSITIONS =====\n")
+
+cat(
+  "ePCR monomicrobial -> polymicrobial: ",
+  cx_mono_to_poly$label,
+  "\n",
+  sep = ""
+)
+
+cat(
+  "PolyM_WR -> non-polymicrobial: ",
+  cx_poly_wr_to_nonpoly$label,
+  "\n",
+  sep = ""
+)
+
+cat(
+  "PolyM_NR -> non-polymicrobial: ",
+  cx_poly_nr_to_nonpoly$label,
+  "\n",
+  sep = ""
+)
+
+cat(
+  "ePCR-negative -> >=1 adjudicated pathogen: ",
+  cx_neg_to_path$label,
+  "\n",
+  sep = ""
+)
+
+cat(
+  "Patient-level mono -> poly sensitivity: ",
+  cx_mono_to_poly_patient$label,
+  "\n",
+  sep = ""
+)
+
+
+cat("\n===== PRIMARY PAIRED ANALYSIS =====\n")
+
+print(
+  sx_tab
+)
+
+print(
+  sx_mcnemar,
+  n = Inf,
+  width = Inf
+)
+```
+### prepare data for manual check
+```{r}
+# SAMPLE-LEVEL ePCR vs 16S TAXON LIST
+
+# 1. Collapse all detected 16S taxa to one row per specimen
+sample_16s_taxa <- detections %>%
+
+  dplyr::group_by(
+    SampleID
+  ) %>%
+
+  dplyr::summarise(
+    `16S taxa identified` =
+      paste(
+        sort(
+          unique(
+            Species
+          )
+        ),
+        collapse = "; "
+      ),
+
+    .groups = "drop"
+  )
+
+
+# 2. Build one row per clinical specimen
+sample_epcr_16s_table <- sample_tbl %>%
+
+  dplyr::filter(
+    group_code %in%
+      c(
+        "ePCR_pos",
+        "ePCR_neg",
+        "PolyM_WR",
+        "PolyM_NR"
+      )
+  ) %>%
+
+  dplyr::select(
+  Sample = SampleID,
+  group_code,
+  sample_group = group_label,
+  `ePCR detected pathogen` = Detected_pathogen,
+  total_reads,
+  present_in_phyloseq,
+  sequencing_status
+)%>%
+
+  dplyr::left_join(
+    sample_16s_taxa,
+    by = c(
+      "Sample" = "SampleID"
+    )
+  ) %>%
+  dplyr::left_join(
+  tx7_site_context,
+  by = c("Sample" = "SampleID"),
+  relationship = "many-to-one"
+) %>%
+
+  dplyr::mutate(
+
+    `ePCR detected pathogen` =
+      dplyr::case_when(
+        is.na(`ePCR detected pathogen`) |
+          `ePCR detected pathogen` == "" ~
+          "No organism reported",
+
+        TRUE ~
+          as.character(
+            `ePCR detected pathogen`
+          )
+      ),
+
+    `16S taxa identified` =
+      dplyr::coalesce(
+        `16S taxa identified`,
+        "No retained 16S taxon"
+      )
+  )
+
+
+# Import finalized manual diagnostic classifications
+manual_review_file <- file.path(
+  dir_tab,
+  "Table2_sample_level_diagnostic_calls_manual.tsv"
+)
+
+stopifnot(file.exists(manual_review_file))
+
+manual_calls <- readr::read_tsv(
+  manual_review_file,
+  show_col_types = FALSE
+) %>%
+  dplyr::transmute(
+    Sample = as.character(SampleID),
+    manual_call = stringr::str_trim(
+      as.character(manual_call)
+    )
+  )
+
+stopifnot(
+  nrow(manual_calls) == 218L,
+  !anyDuplicated(manual_calls$Sample),
+  all(c("TP", "FN", "TN", "FP") %in% manual_calls$manual_call)
+)
+
+print(dplyr::count(manual_calls, manual_call))
+
+
+
+# PolyM_WR reference-recovery result from the frozen polymicrobial analysis
+stopifnot(
+  exists("poly_wr"),
+  all(
+    c(
+      "SampleID",
+      "reference_recovered"
+    ) %in%
+      names(poly_wr)
+  )
+)
+
+poly_wr_s1 <- poly_wr %>%
+
+  dplyr::transmute(
+    Sample = SampleID,
+    reference_recovered
+  )
+
+TableS1_internal <- sample_epcr_16s_table %>%
+
+  dplyr::left_join(
+    manual_calls,
+    by = "Sample"
+  ) %>%
+
+  dplyr::left_join(
+    poly_wr_s1,
+    by = "Sample"
+  ) %>%
+
+  dplyr::mutate(
+
+    `ePCR result` =
+      dplyr::case_when(
+
+        group_code == "ePCR_neg" ~
+          "Negative",
+
+        group_code == "PolyM_NR" ~
+          "Uninterpretable mixed chromatogram",
+
+        TRUE ~
+          as.character(
+            `ePCR detected pathogen`
+          )
+      ),
+
+    `16S sequencing result` =
+      dplyr::case_when(
+
+        total_reads > 0 ~
+          "Retained (≥1 read)",
+
+        TRUE ~
+          "No retained 16S reads"
+      ),
+
+    `ePCR–16S comparison` =
+      dplyr::case_when(
+
+        group_code == "ePCR_pos" &
+          manual_call == "TP" ~
+          "True positive (TP)",
+
+        group_code == "ePCR_pos" &
+          manual_call == "FN" ~
+          "False negative (FN)",
+
+        group_code == "ePCR_neg" &
+          manual_call == "TN" ~
+          "True negative (TN)",
+
+        group_code == "ePCR_neg" &
+          manual_call == "FP" ~
+          "False positive (FP)",
+
+        group_code == "PolyM_WR" &
+          reference_recovered ~
+          "Reference organism recovered",
+
+        group_code == "PolyM_WR" &
+          !reference_recovered ~
+          "Reference organism not recovered",
+
+        group_code == "PolyM_NR" ~
+          "Not applicable — no organism-level ePCR reference",
+
+        TRUE ~
+          NA_character_
+      )
+  )
+
+
+stopifnot(
+
+  nrow(TableS1_internal) == 269,
+
+  sum(
+    TableS1_internal$group_code == "ePCR_pos" &
+      TableS1_internal$manual_call == "TP"
+  ) == 114,
+
+  sum(
+    TableS1_internal$group_code == "ePCR_pos" &
+      TableS1_internal$manual_call == "FN"
+  ) == 20,
+
+  sum(
+    TableS1_internal$group_code == "ePCR_neg" &
+      TableS1_internal$manual_call == "TN"
+  ) == 40,
+
+  sum(
+    TableS1_internal$group_code == "ePCR_neg" &
+      TableS1_internal$manual_call == "FP"
+  ) == 44,
+
+  sum(
+    TableS1_internal$group_code == "PolyM_WR" &
+      TableS1_internal$reference_recovered,
+    na.rm = TRUE
+  ) == 12,
+
+  sum(
+    TableS1_internal$group_code == "PolyM_WR"
+  ) == 13,
+
+  sum(
+    TableS1_internal$group_code == "PolyM_NR"
+  ) == 38
+)
+
+TableS1_df <- TableS1_internal %>%
+
+  dplyr::transmute(
+
+    Specimen =
+      Sample,
+    `Specimen description` = type_of_sample,
+`Specimen category` = specimen_category,
+`Anatomical site` = body_site,
+`Classification source` = classification_source,
+
+    `Clinical group` =
+      sample_group,
+
+    `ePCR result`,
+
+    `Retained 16S reads, n` =
+      total_reads,
+
+    `16S sequencing result`,
+
+    `Taxa identified by 16S` =
+      `16S taxa identified`,
+
+    `ePCR–16S comparison`
+  )
+
+TableS1_notes <- tibble::tibble(
+
+  Item =
+    c(
+      "Title",
+      "Notes",
+      "Abbreviations"
+    ),
+
+  Text =
+    c(
+
+      paste0(
+        "Table S1. Sample-level comparison of routine ePCR and ",
+        "16S rRNA gene sequencing results"
+      ),
+
+      paste0(
+        "Each row represents one clinical specimen. For ePCR-positive ",
+        "monomicrobial and ePCR-negative specimens, the ePCR–16S comparison ",
+        "is the finalized manual specimen-level classification used in the ",
+        "primary diagnostic-performance analysis (Table 2). For polymicrobial ",
+        "specimens with a reportable ePCR reference organism (PolyM_WR), the ",
+        "comparison indicates whether that reference organism was recovered ",
+        "by 16S sequencing. For specimens with an uninterpretable mixed ePCR ",
+        "chromatogram (PolyM_NR), no organism-level reference existed and ",
+        "diagnostic classification was therefore not applicable."
+      ),
+
+      paste0(
+        "ePCR, eubacterial PCR; TP, true positive; FN, false negative; ",
+        "TN, true negative; FP, false positive."
+      )
+    )
+)
+
+writexl::write_xlsx(
+
+  list(
+    `Table S1` =
+      TableS1_df,
+
+    `Caption and notes` =
+      TableS1_notes
+  ),
+
+  file.path(
+    dir_cmi_supp,
+    "TableS1_sample_level_ePCR_vs_16S.xlsx"
+  )
+)
+
+sample_epcr_16s_gt <- sample_epcr_16s_table %>%
+
+  gt::gt() %>%
+
+  gt::cols_label(
+    Sample = "Sample",
+    sample_group = "Sample group",
+    `ePCR detected pathogen` = "Organism reported by ePCR",
+    `16S taxa identified` = "Taxa identified by 16S"
+  ) %>%
+
+  gt::cols_align(
+    align = "left",
+    columns = dplyr::everything()
+  ) %>%
+
+  gt::tab_header(
+    title = gt::md(
+      "**Sample-level comparison of ePCR and 16S rRNA gene sequencing results**"
+    )
+  ) %>%
+
+  gt::tab_source_note(
+    source_note = gt::md(
+      paste0(
+        "**Notes:** Each row represents one clinical specimen. ",
+        "The ePCR column reports the organism identified by routine eubacterial PCR/Sanger sequencing. ",
+        "The 16S column lists all retained taxonomic assignments detected by 16S rRNA gene amplicon sequencing. ",
+        "Multiple 16S taxa are separated by semicolons."
+      )
+    )
+  ) %>%
+
+  gt::tab_options(
+    table.font.names = "Arial",
+    table.font.size = gt::px(9),
+    heading.title.font.size = gt::px(13),
+    column_labels.font.weight = "bold",
+    data_row.padding = gt::px(3),
+    source_notes.font.size = gt::px(8),
+    table.width = gt::px(1000)
+  )
+
+gt::gtsave(
+  sample_epcr_16s_gt,
+  filename =
+    "TableS_sample_level_ePCR_vs_16S_taxa.pdf",
+  path =
+    dir_fig
+)
+
+writexl::write_xlsx(
+  sample_epcr_16s_table,
+  file.path(
+    dir_fig,
+    "TableS_sample_level_ePCR_vs_16S_taxa_auto_export.xlsx"
+  )
+)
+```
+
+```{r}
+
+# Final Section 7 validation
+
+stopifnot(
+  !anyDuplicated(cx_tbl$SampleID),
+
+  setequal(
+    cx_tbl$SampleID,
+    tx_specimen_context$SampleID
+  ),
+
+  setequal(
+    cx_tbl$SampleID,
+    tx_sample_meta$SampleID
+  ),
+
+  # Updated metadata provenance
+  !anyNA(tx_specimen_context$classification_source),
+
+all(
+  tx_specimen_context$classification_source %in%
+    valid_sources
+),
+
+  sum(tx_specimen_context$classification_source %in%
+        c(
+          "professor_curated",
+          "additional_metadata_71"
+        )) == nrow(tx7_annotated),
+
+  # Site-specific pathogen counts must not exceed
+  # their respective specimen denominators
+  all(
+    cx_by_site$n_specimens <=
+      cx_by_site$N_specimens_adjudicated
+  ),
+
+  # Frozen expert classifications remain unchanged
+  isTRUE(all.equal(
+    cx_tbl$n_Q1_pathogens,
+    cx_complexity_frozen$n_Q1_pathogens[
+      match(
+        cx_tbl$SampleID,
+        cx_complexity_frozen$SampleID
+      )
+    ]
+  ))
+)
+
+
+cat(
+  "\nClinical specimens:", nrow(cx_tbl),
+  "\nSite-classified clinical specimens:",
+  sum(!is.na(cx_tbl$body_site) &
+        cx_tbl$body_site != "Unknown"),
+  "\nSite-classified specimens with Q1 evaluations:",
+  dplyr::n_distinct(
+    cx_expert_site$SampleID[
+      cx_expert_site$site_available &
+        cx_expert_site$n_raw_matches == 1
+    ]
+  ),
+  "\n"
+)
+
+```
+```{r}
+writexl::write_xlsx(
+  sample_epcr_16s_table,
+  file.path(
+    dir_fig,
+    "TableS_sample_level_ePCR_vs_16S_taxa_auto_export.xlsx"
+  )
+)
+```
+
+```{r}
+cx_by_site %>%
+  dplyr::left_join(
+    tx_label_lookup %>%
+      dplyr::select(Taxon_16S, Taxon_display),
+    by = "Taxon_16S"
+  ) %>%
+  dplyr::filter(
+    body_site %in% c(
+      "Bone & Joint",
+      "Skin & Soft Tissue",
+      "Intra-abdominal",
+      "CNS",
+      "Cardiovascular"
+    )
+  ) %>%
+  dplyr::group_by(body_site) %>%
+  dplyr::slice_max(
+    n_specimens,
+    n = 3,
+    with_ties = FALSE
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(
+    body_site,
+    dplyr::desc(n_specimens)
+  ) %>%
+  dplyr::transmute(
+    `Anatomical site` = body_site,
+    Taxon = Taxon_display,
+    `Pathogen-positive specimens` = n_specimens,
+    `Adjudicated specimens` = N_specimens_adjudicated,
+    `Percentage` = round(pct_of_site, 1)
+  ) %>%
+  print(n = Inf)
+```
+
+
+
+what the notebook is doing?
+
+distribution of adjudicated pathogens by body site;
+routine mono/polymicrobial classification by body site;
+monomicrobial → expert-inferred polymicrobial;
+PolyM_WR/PolyM_NR → expert-inferred non-polymicrobial;
+ePCR-negative → ≥1 adjudicated pathogen;
+exact paired McNemar analysis for interpretable routine mono/poly classifications;
+patient-level sensitivity;
+Figure 6 and its source-data exports.
+
+This notebook answers useful information: Does expert adjudication change the inferred infection complexity relative to the routine ePCR/Sanger result?
+
+Yes — and the paired exact McNemar framework is the right way to assess the direction of those paired mono/poly reclassifications.
+
+It also adds a descriptive answer to: Where are adjudicated pathogens being found by body site?
+
+figure 6 is doing the right two things:
+- panel A: where adjudicated pathogens were found;
+- panel B: transition from routine result to 16S + expert-adjudicated complexity.

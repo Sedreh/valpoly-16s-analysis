@@ -1,0 +1,1530 @@
+## 3 Polymicrobial specimens: reference recovery and additional taxonomic resolution
+
+After establishing diagnostic performance in specimens with an interpretable monomicrobial reference, we next examined polymicrobial specimens, in which ePCR provided either a partial organism-level reference (`PolyM_WR`) or an uninterpretable mixed result without a reportable organism (`PolyM_NR`). These groups were analysed separately because only `PolyM_WR` provides an organism-level reference against which recovery can be assessed.
+
+2.3 Polymicrobial specimens:
+    reference recovery and taxonomic resolution
+   
+    Produces:
+    - PolyM_WR / PolyM_NR cohorts
+    - reference recovery
+    - taxa per specimen
+    - Table Sx
+    - current Figure Sx
+    - poly_detections
+    - poly_match_tbl
+    - poly_wr / poly_nr
+
+2.4 Diagnostic interpretability of polymicrobial profiles
+
+    Produces:
+    - reference abundance/rank
+    - profile structure
+    - specimen-type analysis
+    - reporting-threshold analysis
+    - supplementary diagnostics
+    - polymicrobial_detection_bridge_for_experts.rds
+
+```{r polymicrobial-analysis}
+
+# 2.3 Polymicrobial specimens
+# Uses only objects already available before Section 3:
+#   detections, match_tbl, sample_tbl, prop_ci,
+#   strip_db_suffix, clean_epithet, MATCH_LEVELS, CONCORDANT_LEVELS,
+#   dir_tab, dir_fig
+
+
+required_poly_objects <- c(
+  "detections", "match_tbl", "sample_tbl", "prop_ci",
+  "strip_db_suffix", "clean_epithet",
+  "MATCH_LEVELS", "CONCORDANT_LEVELS",
+  "dir_tab", "dir_fig"
+)
+
+missing_poly_objects <- required_poly_objects[
+  !vapply(required_poly_objects, exists, logical(1), inherits = TRUE)
+]
+
+if (length(missing_poly_objects)) {
+  stop(
+    "Section 2.3 requires upstream object(s): ",
+    paste(missing_poly_objects, collapse = ", ")
+  )
+}
+
+
+# 1. Local display label
+
+#Create a cleaned display label only for this section;
+# computational identity remains the original Genus + Species pair.
+
+make_taxon_label_poly <- function(genus, species) {
+  g <- strip_db_suffix(genus)
+  e <- clean_epithet(genus, species)
+
+  g[is.na(g) | !nzchar(trimws(g))] <- "Unclassified"
+
+  out <- ifelse(
+    is.na(e) | !nzchar(trimws(e)),
+    paste(g, "sp."),
+    paste(g, e)
+  )
+
+  stringr::str_squish(out)
+}
+
+make_detection_key_poly <- function(genus, species) {
+  paste(
+    dplyr::coalesce(as.character(genus), "<NA>"),
+    dplyr::coalesce(as.character(species), "<NA>"),
+    sep = "||"
+  )
+}
+
+poly_detections <- detections %>%
+  dplyr::mutate(
+    DetectionKey = make_detection_key_poly(Genus, Species),
+    Taxon_16S = make_taxon_label_poly(Genus, Species)
+  )
+
+# For human-readable taxon lists, merge database-specific assignments that
+# collapse to the same cleaned display label within a specimen.
+poly_detections_display <- poly_detections %>%
+  dplyr::group_by(SampleID, Taxon_16S) %>%
+  dplyr::summarise(
+    reads = sum(reads),
+    rel_ab_pct = sum(rel_ab_pct),
+    .groups = "drop"
+  )
+
+
+# 2. Define the two polymicrobial cohorts and audit their reference status
+poly_wr_base <- sample_tbl %>%
+  dplyr::filter(group_code == "PolyM_WR")
+
+poly_nr <- sample_tbl %>%
+  dplyr::filter(group_code == "PolyM_NR")
+
+if (!nrow(poly_wr_base) || !nrow(poly_nr)) {
+  stop("Section 2.3: one or both polymicrobial groups are empty.")
+}
+
+if ("present_in_phyloseq" %in% names(sample_tbl)) {
+  poly_absent <- dplyr::bind_rows(poly_wr_base, poly_nr) %>%
+    dplyr::filter(!present_in_phyloseq)
+
+  if (nrow(poly_absent)) {
+    print(poly_absent %>%
+            dplyr::select(SampleID, sample_label, group_code))
+    stop(
+      "Section 2.3: polymicrobial specimen(s) are absent from the phyloseq object. ",
+      "Resolve these before interpreting absence of 16S detections."
+    )
+  }
+}
+
+stopifnot(
+  all(poly_wr_base$epcr_status == "positive"),
+  all(poly_nr$epcr_status == "invalid")
+)
+
+
+# 3. PolyM_WR: recover the ePCR reference organism
+# match_tbl already contains every raw 16S detection from PolyM_WR specimens
+# matched to the ePCR reference using match_level(). Rebuild only the display
+# label and use the original Genus + Species pair as the unique detection key.
+
+poly_match_tbl <- match_tbl %>%
+  dplyr::filter(group_code == "PolyM_WR") %>%
+  dplyr::mutate(
+    match_level_chr = as.character(match_level),
+    match_rank = match(match_level_chr, MATCH_LEVELS),
+    DetectionKey = make_detection_key_poly(Genus, Species),
+    Taxon_16S = make_taxon_label_poly(Genus, Species)
+  ) %>%
+  dplyr::arrange(
+    SampleID,
+    match_rank,
+    dplyr::desc(rel_ab_pct)
+  )
+
+poly_match_per_sample <- poly_match_tbl %>%
+  dplyr::group_by(SampleID, Detected_pathogen) %>%
+  dplyr::summarise(
+    best_match = dplyr::first(match_level_chr),
+    reference_recovered = any(
+      match_level_chr %in% CONCORDANT_LEVELS,
+      na.rm = TRUE
+    ),
+    matched_taxon = {
+      hit <- which(match_level_chr %in% CONCORDANT_LEVELS)
+      if (length(hit)) Taxon_16S[hit[1]] else NA_character_
+    },
+    matched_rel_ab = {
+      hit <- which(match_level_chr %in% CONCORDANT_LEVELS)
+      if (length(hit)) rel_ab_pct[hit[1]] else NA_real_
+    },
+    n_additional_taxa = dplyr::n_distinct(
+      DetectionKey[!match_level_chr %in% CONCORDANT_LEVELS]
+    ),
+    .groups = "drop"
+  )
+
+poly_wr <- poly_wr_base %>%
+  dplyr::left_join(
+    poly_match_per_sample,
+    by = c("SampleID", "Detected_pathogen")
+  ) %>%
+  dplyr::mutate(
+    reference_recovered = dplyr::coalesce(reference_recovered, FALSE),
+    best_match = dplyr::coalesce(best_match, "no detection"),
+    n_additional_taxa = dplyr::coalesce(n_additional_taxa, 0L)
+  )
+
+
+# 4. Per-specimen human-readable taxon lists
+poly_taxon_lists <- poly_detections_display %>%
+  dplyr::filter(
+    SampleID %in% c(poly_wr$SampleID, poly_nr$SampleID)
+  ) %>%
+  dplyr::arrange(SampleID, dplyr::desc(rel_ab_pct)) %>%
+  dplyr::group_by(SampleID) %>%
+  dplyr::summarise(
+    taxa_16S = paste(
+      sprintf("%s (%.1f%%)", Taxon_16S, rel_ab_pct),
+      collapse = "; "
+    ),
+    .groups = "drop"
+  )
+
+poly_wr_detail <- poly_wr %>%
+  dplyr::left_join(poly_taxon_lists, by = "SampleID") %>%
+  dplyr::mutate(
+    taxa_16S = dplyr::coalesce(taxa_16S, "no bacterial taxon recovered")
+  ) %>%
+  dplyr::select(
+    SampleID,
+    sample_label,
+    Detected_pathogen,
+    reference_recovered,
+    best_match,
+    matched_taxon,
+    matched_rel_ab,
+    n_taxa,
+    n_additional_taxa,
+    taxa_16S
+  )
+
+poly_nr_detail <- poly_nr %>%
+  dplyr::left_join(poly_taxon_lists, by = "SampleID") %>%
+  dplyr::mutate(
+    taxa_16S = dplyr::coalesce(taxa_16S, "no bacterial taxon recovered")
+  ) %>%
+  dplyr::select(
+    SampleID,
+    sample_label,
+    n_taxa,
+    s16_positive,
+    taxa_16S
+  ) %>%
+  dplyr::arrange(dplyr::desc(n_taxa), SampleID)
+
+
+# 5. Summary estimates
+fmt_prop_poly <- function(x, n) {
+  ci <- prop_ci(x, n)
+  sprintf(
+    "%d/%d (%.1f%%; 95%% CI %.1f–%.1f)",
+    x, n, ci$est, ci$lo, ci$hi
+  )
+}
+
+fmt_med_iqr_poly <- function(x) {
+  x <- x[is.finite(x)]
+  if (!length(x)) return("—")
+  sprintf(
+    "%.1f (%.1f–%.1f)",
+    stats::median(x),
+    stats::quantile(x, 0.25),
+    stats::quantile(x, 0.75)
+  )
+}
+
+n_wr <- nrow(poly_wr)
+n_nr <- nrow(poly_nr)
+
+wr_ref_x   <- sum(poly_wr$reference_recovered)
+wr_any_x   <- sum(poly_wr$n_taxa >= 1)
+wr_multi_x <- sum(poly_wr$n_taxa >= 2)
+
+nr_any_x   <- sum(poly_nr$n_taxa >= 1)
+nr_multi_x <- sum(poly_nr$n_taxa >= 2)
+
+poly_summary_table <- tibble::tribble(
+  ~Outcome, ~`PolyM_WR — ePCR reference available`, ~`PolyM_NR — ePCR uninterpretable`,
+  "Reference organism recovered by 16S",
+    fmt_prop_poly(wr_ref_x, n_wr), "Not applicable",
+  "≥1 taxon detected by 16S",
+    fmt_prop_poly(wr_any_x, n_wr), fmt_prop_poly(nr_any_x, n_nr),
+  "≥2 taxa detected by 16S",
+    fmt_prop_poly(wr_multi_x, n_wr), fmt_prop_poly(nr_multi_x, n_nr),
+  "Taxa detected per specimen, median (IQR)",
+    fmt_med_iqr_poly(poly_wr$n_taxa), fmt_med_iqr_poly(poly_nr$n_taxa),
+  "Additional non-reference taxa per specimen, median (IQR)",
+    fmt_med_iqr_poly(poly_wr$n_additional_taxa), "Not applicable"
+)
+
+# Distribution of match levels in PolyM_WR, retained for audit/supplement.
+poly_wr_match_distribution <- poly_wr %>%
+  dplyr::count(best_match, name = "n") %>%
+  dplyr::arrange(match(best_match, c(MATCH_LEVELS, "no detection")))
+
+# Most frequent cleaned taxa in PolyM_NR; supplementary descriptive output.
+poly_nr_top_taxa <- poly_detections_display %>%
+  dplyr::semi_join(poly_nr, by = "SampleID") %>%
+  dplyr::group_by(Taxon_16S) %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n_distinct(SampleID),
+    pct_specimens = 100 * n_specimens / n_nr,
+    median_rel_ab_pct = stats::median(rel_ab_pct),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(dplyr::desc(n_specimens), dplyr::desc(median_rel_ab_pct))
+
+poly_summary_table
+```
+
+### Supplementary Table S3A. 16S taxonomic resolution in polymicrobial specimens
+
+```{r tableS-polymicrobial}
+### Supplementary Table S3A. 16S taxonomic resolution in polymicrobial specimens
+
+TableS3A_polymicrobial <- poly_summary_table %>%
+  gt::gt(rowname_col = "Outcome") %>%
+  gt::tab_header(
+    title = gt::md(
+      "**Table S3A. 16S taxonomic resolution in polymicrobial specimens**"
+    )
+  ) %>%
+  gt::cols_align(
+    align = "center",
+    columns = dplyr::everything()
+  ) %>%
+  gt::tab_source_note(
+    gt::md(
+      paste0(
+        "**Notes:** ",
+        "**PolyM_WR** indicates polymicrobial specimens in which ePCR yielded at least one ",
+        "reportable reference organism; **PolyM_NR** indicates polymicrobial specimens in which ",
+        "ePCR yielded an uninterpretable mixed result without a reportable organism. ",
+        "Exact Clopper–Pearson 95% confidence intervals are shown for proportions. ",
+        "No sensitivity, specificity or concordance estimate is calculated for PolyM_NR ",
+        "because no organism-level reference exists."
+      )
+    )
+  ) %>%
+  gt::tab_options(
+    table.font.size = gt::pct(88),
+    data_row.padding = gt::px(3),
+    heading.align = "left"
+  )
+
+TableS3A_polymicrobial
+
+TableS3A_notes <- tibble::tibble(
+  Item = c("Title", "Notes"),
+  Text = c(
+    "Table S3A. 16S taxonomic resolution in polymicrobial specimens",
+    paste0(
+      "PolyM_WR indicates polymicrobial specimens in which ePCR yielded at least one ",
+      "reportable reference organism; PolyM_NR indicates polymicrobial specimens in which ",
+      "ePCR yielded an uninterpretable mixed result without a reportable organism. ",
+      "Exact Clopper–Pearson 95% confidence intervals are shown for proportions. ",
+      "No sensitivity, specificity or concordance estimate is calculated for PolyM_NR ",
+      "because no organism-level reference exists."
+    )
+  )
+)
+
+writexl::write_xlsx(
+  list(
+    `Table S3A` = poly_summary_table,
+    `Caption and notes` = TableS3A_notes
+  ),
+  file.path(
+    dir_cmi_supp,
+    "TableS3A_polymicrobial_taxonomic_resolution.xlsx"
+  )
+)
+
+writexl::write_xlsx(
+  list(
+    Summary = poly_summary_table,
+    PolyM_WR_per_specimen = poly_wr_detail,
+    PolyM_WR_match_levels = poly_wr_match_distribution,
+    PolyM_NR_per_specimen = poly_nr_detail,
+    PolyM_NR_top_taxa = poly_nr_top_taxa
+  ),
+  file.path(
+    dir_cmi_source,
+    "TableS3A_polymicrobial_taxonomic_resolution_source.xlsx"
+  )
+)
+
+
+gt::gtsave(
+  TableS3A_polymicrobial,
+  filename = "TableS3A_polymicrobial_taxonomic_resolution.html",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  TableS3A_polymicrobial,
+  filename = "TableS3A_polymicrobial_taxonomic_resolution.pdf",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  TableS3A_polymicrobial,
+  filename = "TableS3A_polymicrobial_taxonomic_resolution.png",
+  path = dir_cmi_review,
+  zoom = 3,
+  expand = 5
+)
+
+```
+
+### Supplementary Figure Sx. 16S resolution of polymicrobial specimens
+
+```{r figure2-polymicrobial, fig.width=7.1, fig.height=3.5}
+
+# Figure data: clinically meaningful proportions + per-specimen taxon counts
+make_poly_prop_row <- function(group, endpoint, x, n) {
+  ci <- prop_ci(x, n)
+  tibble::tibble(
+    Group = group,
+    Endpoint = endpoint,
+    x = x,
+    n = n,
+    estimate = ci$est,
+    lower = ci$lo,
+    upper = ci$hi,
+    count = sprintf("%d/%d", x, n)
+  )
+}
+
+GROUP_WR <- "PolyM_WR" #\nePCR reference available
+GROUP_NR <- "PolyM_NR"
+
+poly_prop_fig <- dplyr::bind_rows(
+  make_poly_prop_row(
+    GROUP_WR,
+    "Reference organism recovered",
+    wr_ref_x,
+    n_wr
+  ),
+  make_poly_prop_row(
+    GROUP_WR,
+    "≥2 taxa detected",
+    wr_multi_x,
+    n_wr
+  ),
+  make_poly_prop_row(
+    GROUP_NR,
+    "≥1 taxon detected",
+    nr_any_x,
+    n_nr
+  ),
+  make_poly_prop_row(
+    GROUP_NR,
+    "≥2 taxa detected",
+    nr_multi_x,
+    n_nr
+  )
+) %>%
+  dplyr::mutate(
+    Group = factor(Group, levels = c(GROUP_WR, GROUP_NR)),
+    Endpoint = factor(
+      Endpoint,
+      levels = rev(c(
+        "Reference organism recovered",
+        "≥1 taxon detected",
+        "≥2 taxa detected"
+      ))
+    )
+  )
+
+poly_count_fig <- dplyr::bind_rows(
+  poly_wr %>%
+    dplyr::transmute(Group = GROUP_WR, n_taxa),
+  poly_nr %>%
+    dplyr::transmute(Group = GROUP_NR, n_taxa)
+) %>%
+  dplyr::mutate(
+    Group = factor(Group, levels = c(GROUP_WR, GROUP_NR))
+  )
+
+poly_count_summary <- poly_count_fig %>%
+  dplyr::group_by(Group) %>%
+  dplyr::summarise(
+    median = stats::median(n_taxa),
+    q1 = stats::quantile(n_taxa, 0.25),
+    q3 = stats::quantile(n_taxa, 0.75),
+    .groups = "drop"
+  )
+
+POLY_COL <- c(
+  GROUP_WR = "#0072B2",
+  GROUP_NR = "#009E73"
+)
+names(POLY_COL) <- c(GROUP_WR, GROUP_NR)
+
+poly_theme <- function() {
+  ggplot2::theme_classic(base_size = 9) +
+    ggplot2::theme(
+      plot.title = ggplot2::element_text(
+        face = "bold",
+        size = 10,
+        margin = ggplot2::margin(b = 5)
+      ),
+      strip.background = ggplot2::element_blank(),
+      strip.text = ggplot2::element_text(
+        face = "bold",
+        size = 8.5,
+        hjust = 0
+      ),
+      legend.position = "none",
+      axis.title = ggplot2::element_text(size = 9),
+      axis.text = ggplot2::element_text(size = 8.5),
+      plot.margin = ggplot2::margin(5, 14, 5, 5)
+    )
+}
+
+# Panel A: exact-binomial estimates
+p_poly_A <- ggplot2::ggplot(
+  poly_prop_fig,
+  ggplot2::aes(
+    x = estimate,
+    y = Endpoint,
+    colour = Group
+  )
+) +
+  ggplot2::geom_linerange(
+    ggplot2::aes(xmin = lower, xmax = upper),
+    linewidth = 0.6
+  ) +
+  ggplot2::geom_point(size = 2.2) +
+  ggplot2::geom_text(
+    ggplot2::aes(
+      x = pmin(upper + 2.5, 103),
+      label = count
+    ),
+    hjust = 0,
+    size = 2.7,
+    colour = "#1A1A1A"
+  ) +
+  ggplot2::facet_wrap(
+    ~ Group,
+    ncol = 1,
+    scales = "free_y"
+  ) +
+  ggplot2::scale_colour_manual(values = POLY_COL) +
+  ggplot2::scale_x_continuous(
+    breaks = c(0, 25, 50, 75, 100),
+    expand = ggplot2::expansion(mult = c(0, 0))
+  ) +
+  ggplot2::coord_cartesian(
+    xlim = c(0, 100),
+    clip = "off"
+  ) +
+  ggplot2::labs(
+    title = "Taxonomic resolution",
+    x = "Specimens, % (95% CI)",
+    y = NULL
+  ) +
+  poly_theme() +
+  ggplot2::theme(
+    axis.line.y = ggplot2::element_blank(),
+    axis.ticks.y = ggplot2::element_blank()
+  )
+
+
+# Panel B: descriptive distribution only; the two groups answer different
+# reference-method questions, so no between-group hypothesis test is added.
+p_poly_B <- ggplot2::ggplot(
+  poly_count_fig,
+  ggplot2::aes(
+    x = Group,
+    y = n_taxa,
+    colour = Group
+  )
+) +
+  ggplot2::geom_jitter(
+    width = 0.10,
+    height = 0,
+    size = 1.6,
+    alpha = 0.70
+  ) +
+  ggplot2::geom_linerange(
+    data = poly_count_summary,
+    ggplot2::aes(
+      x = Group,
+      ymin = q1,
+      ymax = q3,
+      colour = Group
+    ),
+    linewidth = 1.2,
+    inherit.aes = FALSE
+  ) +
+  ggplot2::geom_point(
+    data = poly_count_summary,
+    ggplot2::aes(
+      x = Group,
+      y = median,
+      colour = Group
+    ),
+    shape = 18,
+    size = 3.0,
+    inherit.aes = FALSE
+  ) +
+  ggplot2::scale_colour_manual(values = POLY_COL) +
+  ggplot2::scale_y_continuous(
+    breaks = scales::breaks_pretty(n = 5),
+    expand = ggplot2::expansion(mult = c(0.02, 0.08))
+  ) +
+  ggplot2::labs(
+    title = "Taxa detected per specimen",
+    x = NULL,
+    y = "Detected taxa, n"
+  ) +
+  poly_theme() +
+  ggplot2::theme(
+    axis.text.x = ggplot2::element_text(
+      size = 8,
+      lineheight = 0.9
+    )
+  )
+
+# FIGURE 3 — panels A and B
+# These are completed here; Panel C is added later in the
+# expert-adjudication Rmd because it requires expert Q1-Q3.
+
+FIG3_BASE_FILE <- file.path(
+  dir_tab,
+  "Figure3_polymicrobial_AB.rds"
+)
+
+saveRDS(
+  list(
+    p_poly_A = p_poly_A,
+    p_poly_B = p_poly_B,
+    poly_prop_fig = poly_prop_fig,
+    poly_count_fig = poly_count_fig,
+    poly_count_summary = poly_count_summary,
+    POLY_COL = POLY_COL
+  ),
+  FIG3_BASE_FILE
+)
+
+writexl::write_xlsx(
+  list(
+    Figure3A_taxonomic_resolution = poly_prop_fig,
+    Figure3B_specimens = poly_count_fig,
+    Figure3B_summary = poly_count_summary
+  ),
+  file.path(
+    dir_tab,
+    "Figure3_AB_source_data.xlsx"
+  )
+)
+
+# Optional preview only — NOT the final publication figure
+Figure3_AB_preview <-
+  p_poly_A +
+  patchwork::plot_spacer() +
+  p_poly_B +
+  patchwork::plot_layout(
+    widths = c(1.45, 0.08, 1)
+  ) +
+  patchwork::plot_annotation(
+    tag_levels = "A"
+  )
+
+Figure3_AB_preview
+
+
+```
+
+
+### Numbers retained for manuscript text
+
+```{r polymicrobial-numbers}
+valpoly_numbers_polymicrobial <- list(
+  n_WR = n_wr,
+  n_NR = n_nr,
+  WR_reference_recovered = prop_ci(wr_ref_x, n_wr),
+  WR_any_16S = prop_ci(wr_any_x, n_wr),
+  WR_multiple_16S = prop_ci(wr_multi_x, n_wr),
+  WR_taxa_median = stats::median(poly_wr$n_taxa),
+  WR_taxa_IQR = stats::quantile(poly_wr$n_taxa, c(0.25, 0.75)),
+  WR_additional_median = stats::median(poly_wr$n_additional_taxa),
+  WR_additional_IQR = stats::quantile(poly_wr$n_additional_taxa, c(0.25, 0.75)),
+  NR_any_16S = prop_ci(nr_any_x, n_nr),
+  NR_multiple_16S = prop_ci(nr_multi_x, n_nr),
+  NR_taxa_median = stats::median(poly_nr$n_taxa),
+  NR_taxa_IQR = stats::quantile(poly_nr$n_taxa, c(0.25, 0.75))
+)
+
+str(valpoly_numbers_polymicrobial)
+```
+## 2.4 Diagnostic interpretability of polymicrobial 16S profiles
+
+This add-on is intentionally independent of the expert-adjudication analysis. It
+uses only sequencing/ePCR information already created in Section 2.3 and exports
+a detection-level bridge that can be consumed later by the expert R Markdown.
+
+The analyses are descriptive. Relative abundance is used to describe the
+structure of a sequencing profile and to explore reporting thresholds; it is
+never used to declare a taxon a pathogen, contaminant, or absent.
+
+```{r poly-cmi-setup}
+
+poly_cmi_required <- c(
+  "poly_detections", "poly_detections_display",
+  "poly_match_tbl", "poly_wr", "poly_nr",
+  "sample_tbl", "CONCORDANT_LEVELS",
+  "prop_ci", "dir_tab", "dir_fig", "dir_cmi_source"
+)
+
+poly_cmi_missing <- poly_cmi_required[
+  !vapply(poly_cmi_required, exists, logical(1), inherits = TRUE)
+]
+
+if (length(poly_cmi_missing)) {
+  stop(
+    "Polymicrobial CMI add-on requires: ",
+    paste(poly_cmi_missing, collapse = ", ")
+  )
+}
+
+POLY_CMI_TIERS <- c(0, 0.1, 0.5, 1, 2, 5, 10, 20)
+
+fmt_poly_prop <- function(x, n) {
+  ci <- prop_ci(x, n)
+  sprintf(
+    "%d/%d (%.1f%%; 95%% CI %.1f–%.1f)",
+    x, n, ci$est, ci$lo, ci$hi
+  )
+}
+
+fmt_poly_med_iqr <- function(x, digits = 1) {
+  x <- x[is.finite(x)]
+  if (!length(x)) return("—")
+  sprintf(
+    paste0("%.", digits, "f (%.", digits, "f–%.", digits, "f)"),
+    stats::median(x),
+    stats::quantile(x, 0.25),
+    stats::quantile(x, 0.75)
+  )
+}
+```
+
+### 2.4.1 Where does the ePCR reference organism sit within the 16S profile?
+
+For `PolyM_WR`, recovery alone does not show whether the ePCR organism dominates
+the 16S profile or is one component of a broader mixture. We therefore report
+its within-specimen abundance rank and relative abundance.
+
+```{r poly-cmi-reference-position}
+poly_cmi_ref_position <- poly_match_tbl %>%
+  dplyr::filter(group_code == "PolyM_WR") %>%
+  dplyr::group_by(SampleID) %>%
+  dplyr::mutate(
+    abundance_rank = dplyr::min_rank(dplyr::desc(rel_ab_pct)),
+    is_reference = match_level_chr %in% CONCORDANT_LEVELS
+  ) %>%
+  dplyr::summarise(
+    reference_recovered = any(is_reference, na.rm = TRUE),
+    reference_rank = if (any(is_reference, na.rm = TRUE)) {
+      min(abundance_rank[is_reference], na.rm = TRUE)
+    } else {
+      NA_integer_
+    },
+    reference_rel_ab_pct = if (any(is_reference, na.rm = TRUE)) {
+      max(rel_ab_pct[is_reference], na.rm = TRUE)
+    } else {
+      NA_real_
+    },
+    reference_is_top = if (any(is_reference, na.rm = TRUE)) {
+      any(abundance_rank[is_reference] == 1L)
+    } else {
+      FALSE
+    },
+    top_taxon = dplyr::first(Taxon_16S[order(-rel_ab_pct)]),
+    top1_pct = max(rel_ab_pct, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::right_join(
+    poly_wr %>%
+      dplyr::select(SampleID, sample_label, Detected_pathogen),
+    by = "SampleID"
+  ) %>%
+  dplyr::mutate(
+    reference_recovered = dplyr::coalesce(reference_recovered, FALSE),
+    reference_is_top = dplyr::coalesce(reference_is_top, FALSE)
+  )
+
+poly_cmi_ref_recovered <- poly_cmi_ref_position %>%
+  dplyr::filter(reference_recovered)
+
+poly_cmi_ref_summary <- tibble::tibble(
+  Outcome = c(
+    "ePCR reference recovered by 16S",
+    "Reference was top-ranked 16S taxon among recovered references",
+    "Reference relative abundance, median % (IQR)",
+    "Reference abundance rank, median (IQR)"
+  ),
+  Value = c(
+    fmt_poly_prop(
+      sum(poly_cmi_ref_position$reference_recovered),
+      nrow(poly_cmi_ref_position)
+    ),
+    if (nrow(poly_cmi_ref_recovered)) {
+      fmt_poly_prop(
+        sum(poly_cmi_ref_recovered$reference_is_top),
+        nrow(poly_cmi_ref_recovered)
+      )
+    } else "—",
+    fmt_poly_med_iqr(poly_cmi_ref_recovered$reference_rel_ab_pct),
+    fmt_poly_med_iqr(poly_cmi_ref_recovered$reference_rank)
+  )
+)
+
+poly_cmi_ref_summary
+```
+
+### 2.4.2 How concentrated is each mixed 16S profile?
+
+The profile is summarized with continuous within-specimen descriptors: the
+relative abundance of the most abundant taxon, the top1:top2 abundance ratio,
+and the number of taxa needed to account for 90% of the retained profile
+(`n90`). These describe sequencing-profile structure; they do not define
+infection causality.
+
+```{r poly-cmi-profile-structure}
+poly_cmi_structure_detected <- poly_detections_display %>%
+  dplyr::filter(
+    SampleID %in% c(poly_wr$SampleID, poly_nr$SampleID)
+  ) %>%
+  dplyr::arrange(SampleID, dplyr::desc(rel_ab_pct)) %>%
+  dplyr::group_by(SampleID) %>%
+  dplyr::summarise(
+    n_taxa = dplyr::n(),
+    top1_taxon = dplyr::first(Taxon_16S),
+    top1_pct = dplyr::first(rel_ab_pct),
+    top2_taxon = dplyr::nth(Taxon_16S, 2),
+    top2_pct = dplyr::nth(rel_ab_pct, 2),
+    top1_top2_ratio = dplyr::if_else(
+      dplyr::n() >= 2 && dplyr::nth(rel_ab_pct, 2) > 0,
+      dplyr::first(rel_ab_pct) / dplyr::nth(rel_ab_pct, 2),
+      Inf
+    ),
+    n90 = {
+      p <- rel_ab_pct
+      p <- p[is.finite(p) & p > 0]
+      if (!length(p)) {
+        NA_integer_
+      } else {
+        p <- sort(p / sum(p), decreasing = TRUE)
+        as.integer(which(cumsum(p) >= 0.90)[1])
+      }
+    },
+    .groups = "drop"
+  )
+
+poly_cmi_samples <- dplyr::bind_rows(
+  poly_wr %>%
+    dplyr::transmute(
+      SampleID, sample_label,
+      group_code = "PolyM_WR",
+      Detected_pathogen
+    ),
+  poly_nr %>%
+    dplyr::transmute(
+      SampleID, sample_label,
+      group_code = "PolyM_NR",
+      Detected_pathogen = NA_character_
+    )
+) %>%
+  dplyr::left_join(poly_cmi_structure_detected, by = "SampleID") %>%
+  dplyr::mutate(
+    n_taxa = dplyr::coalesce(n_taxa, 0L)
+  )
+
+poly_cmi_structure_summary <- poly_cmi_samples %>%
+  dplyr::group_by(group_code) %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n(),
+    n_with_16S_result = sum(n_taxa > 0),
+    median_taxa = stats::median(n_taxa),
+    q1_taxa = stats::quantile(n_taxa, 0.25),
+    q3_taxa = stats::quantile(n_taxa, 0.75),
+    median_top1_pct = stats::median(top1_pct, na.rm = TRUE),
+    q1_top1_pct = stats::quantile(top1_pct, 0.25, na.rm = TRUE),
+    q3_top1_pct = stats::quantile(top1_pct, 0.75, na.rm = TRUE),
+    median_n90 = stats::median(n90, na.rm = TRUE),
+    q1_n90 = stats::quantile(n90, 0.25, na.rm = TRUE),
+    q3_n90 = stats::quantile(n90, 0.75, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+poly_cmi_structure_summary
+```
+
+### 2.4.3 Does the interpretation differ by specimen type?
+
+# Specimen context based on Claire's corrected annotations
+# and unambiguous exact-description mappings.
+
+```{r poly-cmi-specimen-type}
+
+
+
+metadata_file <- file.path(
+  dir_cmi_source,
+  "Valpoly_20231025_CBL_extended_curation.tsv"
+)
+
+stopifnot(file.exists(metadata_file))
+
+poly_metadata <- readr::read_tsv(
+  metadata_file,
+  show_col_types = FALSE
+)
+
+required_cols <- c(
+  "Sample", "sample_label",
+  "Type_of_sample_original",
+  "Type_of_sample_final",
+  "Sample_category_final",
+  "Sample_site_final",
+  "classification_source",
+  "expert_metadata_available",
+  "Prosthetic", "Paraffin"
+)
+
+stopifnot(all(required_cols %in% names(poly_metadata)))
+
+# One metadata record per clinical specimen
+poly_cmi_type_map <- poly_metadata %>%
+  dplyr::filter(
+    as.character(group_code) %in% CLINICAL_GROUPS
+  ) %>%
+  dplyr::transmute(
+    SampleID = as.character(Sample),
+    Type_of_sample_original =
+      as.character(Type_of_sample_original),
+    Type_of_sample_final =
+      as.character(Type_of_sample_final),
+    Sample_category_final =
+      as.character(Sample_category_final),
+    Sample_site_final =
+      as.character(Sample_site_final),
+    classification_source =
+      as.character(classification_source),
+    expert_metadata_available =
+      expert_metadata_available,
+    Prosthetic = as.character(Prosthetic),
+    Paraffin = as.character(Paraffin)
+  )
+
+stopifnot(
+  nrow(poly_cmi_type_map) == 269L,
+  !anyDuplicated(poly_cmi_type_map$SampleID)
+)
+
+# Join metadata to the 51 polymicrobial specimens
+poly_cmi_samples <- poly_cmi_samples %>%
+  dplyr::left_join(
+    poly_cmi_type_map,
+    by = "SampleID",
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::mutate(
+    specimen_type = dplyr::coalesce(
+      Sample_category_final,
+      "Unclassified"
+    )
+  )
+
+stopifnot(
+  nrow(poly_cmi_samples) == nrow(poly_wr) + nrow(poly_nr),
+  !anyNA(poly_cmi_samples$classification_source)
+)
+
+# Audit the availability and source of classifications
+poly_cmi_context_coverage <- poly_cmi_samples %>%
+  dplyr::count(
+    group_code,
+    classification_source,
+    name = "n_specimens"
+  )
+
+print(poly_cmi_context_coverage, n = Inf)
+
+# Descriptive analysis by final specimen category
+poly_cmi_by_type <- poly_cmi_samples %>%
+  dplyr::group_by(group_code, specimen_type) %>%
+  dplyr::summarise(
+    n = dplyr::n(),
+    any_16S = sum(n_taxa >= 1),
+    multiple_16S = sum(n_taxa >= 2),
+    median_taxa = stats::median(n_taxa),
+    median_top1_pct =
+      if (all(is.na(top1_pct))) NA_real_
+      else stats::median(top1_pct, na.rm = TRUE),
+    median_n90 =
+      if (all(is.na(n90))) NA_real_
+      else stats::median(n90, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(group_code, dplyr::desc(n))
+
+print(poly_cmi_by_type, n = Inf)
+
+# Descriptive analysis by anatomical site
+poly_cmi_by_site <- poly_cmi_samples %>%
+  dplyr::filter(
+    !is.na(Sample_site_final)
+  ) %>%
+  dplyr::group_by(
+    group_code,
+    Sample_site_final
+  ) %>%
+  dplyr::summarise(
+    n = dplyr::n(),
+    any_16S = sum(n_taxa >= 1),
+    multiple_16S = sum(n_taxa >= 2),
+    median_taxa = stats::median(n_taxa),
+    .groups = "drop"
+  )
+
+print(poly_cmi_by_site, n = Inf)
+
+```
+
+
+### 2.4.4 What happens if the laboratory applies a reporting threshold?
+
+This is a reporting-threshold sensitivity analysis, not a contamination
+analysis. Every `PolyM_WR` specimen remains in the denominator even when no
+qualifying 16S detection remains at a given threshold.
+
+```{r poly-cmi-reporting-threshold}
+poly_cmi_threshold_tbl <- purrr::map_dfr(
+  POLY_CMI_TIERS,
+  function(th) {
+
+    # Number of reportable taxa per specimen at this threshold
+    per_spec <- poly_cmi_samples %>%
+      dplyr::select(SampleID, group_code) %>%
+      dplyr::left_join(
+        poly_detections_display %>%
+          dplyr::filter(
+            SampleID %in% poly_cmi_samples$SampleID,
+            rel_ab_pct >= th
+          ) %>%
+          dplyr::count(SampleID, name = "n_kept"),
+        by = "SampleID"
+      ) %>%
+      dplyr::mutate(
+        n_kept = dplyr::coalesce(n_kept, 0L)
+      )
+
+    # Reference recovery in ALL PolyM_WR specimens
+    wr_hits <- poly_match_tbl %>%
+      dplyr::filter(group_code == "PolyM_WR") %>%
+      dplyr::group_by(SampleID) %>%
+      dplyr::summarise(
+        hit = any(
+          match_level_chr %in% CONCORDANT_LEVELS &
+            rel_ab_pct >= th,
+          na.rm = TRUE
+        ),
+        .groups = "drop"
+      )
+
+    wr_eval <- poly_wr %>%
+      dplyr::select(SampleID) %>%
+      dplyr::left_join(wr_hits, by = "SampleID") %>%
+      dplyr::mutate(hit = dplyr::coalesce(hit, FALSE))
+
+    tibble::tibble(
+      threshold_pct = th,
+      wr_reference_recovered = sum(wr_eval$hit),
+      wr_n = nrow(wr_eval),
+      wr_reference_recovery_pct = 100 * mean(wr_eval$hit),
+      wr_median_taxa_reported = stats::median(
+        per_spec$n_kept[per_spec$group_code == "PolyM_WR"]
+      ),
+      nr_with_result = sum(
+        per_spec$group_code == "PolyM_NR" &
+          per_spec$n_kept >= 1
+      ),
+      nr_n = sum(per_spec$group_code == "PolyM_NR"),
+      nr_result_yield_pct = 100 * mean(
+        per_spec$n_kept[per_spec$group_code == "PolyM_NR"] >= 1
+      ),
+      nr_median_taxa_reported = stats::median(
+        per_spec$n_kept[per_spec$group_code == "PolyM_NR"]
+      ),
+      pct_all_specimens_multitaxon = 100 * mean(per_spec$n_kept >= 2),
+      pct_all_specimens_empty = 100 * mean(per_spec$n_kept == 0)
+    )
+  }
+)
+
+# Exploratory descriptor only: maximum TESTED threshold that causes no
+# additional loss of the baseline ePCR-reference recovery.
+baseline_wr_recovery <- poly_cmi_threshold_tbl %>%
+  dplyr::filter(threshold_pct == min(threshold_pct)) %>%
+  dplyr::pull(wr_reference_recovered)
+
+poly_cmi_max_tested_no_extra_ref_loss <- poly_cmi_threshold_tbl %>%
+  dplyr::filter(wr_reference_recovered == baseline_wr_recovery) %>%
+  dplyr::summarise(x = max(threshold_pct)) %>%
+  dplyr::pull(x)
+
+poly_cmi_threshold_tbl
+```
+
+### 2.4.5 microbiological traits: only after manual review
+
+Anaerobic growth requirement and difficulty with routine culture can be useful
+to describe what a culture-independent method adds. These properties should be
+curated as study metadata rather than inferred as clinical relevance from the
+genus name. The code therefore writes a template for the observed genera and
+does not analyse these traits until the file has been reviewed.
+
+```{r poly-cmi-traits}
+POLY_CMI_TRAIT_FILE <- file.path(
+  dir_tab,
+  "taxon_microbiology_traits_REVIEW.csv"
+)
+
+poly_cmi_observed_genera <- poly_detections %>%
+  dplyr::filter(
+    SampleID %in% poly_cmi_samples$SampleID
+  ) %>%
+  dplyr::transmute(
+    Genus = as.character(Genus)
+  ) %>%
+  dplyr::filter(
+    !is.na(Genus),
+    nzchar(Genus)
+  ) %>%
+  dplyr::distinct() %>%
+  dplyr::arrange(Genus)
+
+if (!file.exists(POLY_CMI_TRAIT_FILE)) {
+  readr::write_csv(
+    poly_cmi_observed_genera %>%
+      dplyr::mutate(
+        obligate_anaerobe = NA,
+        routine_culture_challenge = NA,
+        curator_note = NA_character_
+      ),
+    POLY_CMI_TRAIT_FILE
+  )
+  message(
+    "A microbiology-trait template was written to: ",
+    POLY_CMI_TRAIT_FILE,
+    ". Review it before using anaerobe/culture-challenge endpoints."
+  )
+  poly_cmi_trait_summary <- NULL
+} else {
+
+  poly_cmi_traits <- readr::read_csv(
+    POLY_CMI_TRAIT_FILE,
+    show_col_types = FALSE
+  )
+
+  required_trait_cols <- c(
+    "Genus",
+    "obligate_anaerobe",
+    "routine_culture_challenge"
+  )
+
+  if (!all(required_trait_cols %in% names(poly_cmi_traits))) {
+    stop(
+      "Trait file must contain: ",
+      paste(required_trait_cols, collapse = ", ")
+    )
+  }
+
+  trait_complete <- poly_cmi_traits %>%
+    dplyr::filter(
+      !is.na(obligate_anaerobe),
+      !is.na(routine_culture_challenge)
+    )
+
+  poly_cmi_trait_taxa <- poly_detections %>%
+    dplyr::filter(
+      SampleID %in% poly_cmi_samples$SampleID
+    ) %>%
+    dplyr::left_join(
+      trait_complete,
+      by = "Genus"
+    )
+
+  trait_occurrence_coverage <- mean(
+    !is.na(poly_cmi_trait_taxa$obligate_anaerobe)
+  )
+
+  message(
+    sprintf(
+      "Curated microbiology traits available for %.1f%% of polymicrobial taxon occurrences.",
+      100 * trait_occurrence_coverage
+    )
+  )
+
+  poly_cmi_trait_summary <- poly_cmi_trait_taxa %>%
+    dplyr::left_join(
+      poly_cmi_samples %>%
+        dplyr::select(SampleID, group_code),
+      by = "SampleID"
+    ) %>%
+    dplyr::group_by(group_code, SampleID) %>%
+    dplyr::summarise(
+      any_obligate_anaerobe = any(obligate_anaerobe %in% TRUE, na.rm = TRUE),
+      any_culture_challenge = any(
+        routine_culture_challenge %in% TRUE,
+        na.rm = TRUE
+      ),
+      .groups = "drop"
+    ) %>%
+    dplyr::group_by(group_code) %>%
+    dplyr::summarise(
+      n = dplyr::n(),
+      n_with_anaerobe = sum(any_obligate_anaerobe),
+      n_with_culture_challenge = sum(any_culture_challenge),
+      .groups = "drop"
+    )
+
+  poly_cmi_trait_summary
+}
+```
+
+### 2.4.6 Export a bridge for the expert-adjudication R Markdown
+
+The expert analysis should use the panel's actual Q1-Q3 judgements for
+pathogenic relevance and treatment impact. This bridge identifies which
+`PolyM_WR` detections correspond to the ePCR reference and which are additional
+16S detections; every `PolyM_NR` detection is non-reference because ePCR was
+uninterpretable.
+
+```{r poly-cmi-expert-bridge}
+poly_cmi_bridge_wr <- poly_match_tbl %>%
+  dplyr::filter(group_code == "PolyM_WR") %>%
+  dplyr::transmute(
+    SampleID,
+    group_code = "PolyM_WR",
+    Genus = as.character(Genus),
+    Species = as.character(Species),
+    DetectionKey,
+    Taxon_16S,
+    reads,
+    rel_ab_pct,
+    reference_match = match_level_chr %in% CONCORDANT_LEVELS
+  ) %>%
+  dplyr::distinct()
+
+poly_cmi_bridge_nr <- poly_detections %>%
+  dplyr::filter(
+    SampleID %in% poly_nr$SampleID
+  ) %>%
+  dplyr::transmute(
+    SampleID,
+    group_code = "PolyM_NR",
+    Genus = as.character(Genus),
+    Species = as.character(Species),
+    DetectionKey,
+    Taxon_16S,
+    reads,
+    rel_ab_pct,
+    reference_match = FALSE
+  ) %>%
+  dplyr::distinct()
+
+poly_cmi_expert_bridge <- dplyr::bind_rows(
+  poly_cmi_bridge_wr,
+  poly_cmi_bridge_nr
+) %>%
+  dplyr::left_join(
+    poly_cmi_samples %>%
+      dplyr::select(
+  SampleID,
+  sample_label,
+  specimen_type,
+  Type_of_sample_original,
+  Type_of_sample_final,
+  Sample_category_final,
+  Sample_site_final,
+  Prosthetic,
+  Paraffin,
+  expert_metadata_available,
+  classification_source
+),
+    by = "SampleID"
+  ) %>%
+  dplyr::mutate(
+    incremental_detection = dplyr::case_when(
+      group_code == "PolyM_NR" ~ TRUE,
+      group_code == "PolyM_WR" ~ !reference_match,
+      TRUE ~ NA
+    )
+  )
+
+saveRDS(
+  poly_cmi_expert_bridge,
+  file.path(dir_tab, "polymicrobial_detection_bridge_for_experts.rds")
+)
+
+readr::write_tsv(
+  poly_cmi_expert_bridge,
+  file.path(dir_tab, "polymicrobial_detection_bridge_for_experts.tsv")
+)
+
+poly_cmi_per_specimen_sheet <- poly_cmi_samples %>%
+  dplyr::left_join(
+    poly_cmi_ref_position %>%
+      dplyr::select(
+        SampleID,
+        reference_recovered,
+        reference_rank,
+        reference_rel_ab_pct,
+        reference_is_top
+      ),
+    by = "SampleID"
+  ) %>%
+  dplyr::mutate(
+    reference_recovered = dplyr::if_else(
+      group_code == "PolyM_WR",
+      dplyr::coalesce(reference_recovered, FALSE),
+      NA
+    )
+  ) %>%
+  dplyr::select(
+    group_code,
+    SampleID,
+    sample_label,
+    Type_of_sample_original,
+    Type_of_sample_final,
+    Sample_category_final,
+    Sample_site_final,
+    classification_source,
+    expert_metadata_available,
+    Prosthetic,
+    Paraffin,
+    specimen_type,
+    Detected_pathogen,
+    reference_recovered,
+    reference_rank,
+    reference_rel_ab_pct,
+    reference_is_top,
+    n_taxa,
+    top1_taxon,
+    top1_pct,
+    top2_taxon,
+    top2_pct,
+    top1_top2_ratio,
+    n90
+  )
+
+writexl::write_xlsx(
+  list(
+    Reference_position = poly_cmi_ref_position,
+    Profile_structure = poly_cmi_structure_summary,
+    Context_coverage = poly_cmi_context_coverage,
+    By_specimen_type = poly_cmi_by_type,
+    By_anatomical_site = poly_cmi_by_site,
+    Reporting_thresholds = poly_cmi_threshold_tbl,
+    Per_specimen = poly_cmi_per_specimen_sheet,
+    Expert_bridge = poly_cmi_expert_bridge
+  ),
+  file.path(
+    dir_tab,
+    "TableS_polymicrobial_clinical_diagnostics.xlsx"
+  )
+)
+```
+
+### Supplementary figure: profile structure and reporting robustness
+
+```{r figureS-poly-cmi, fig.width=7.1, fig.height=3.6}
+poly_cmi_plot_dat <- poly_cmi_samples %>%
+  dplyr::filter(n_taxa > 0)
+
+p_poly_cmi_A <- ggplot2::ggplot(
+  poly_cmi_plot_dat,
+  ggplot2::aes(
+    x = n90,
+    y = top1_pct,
+    colour = group_code
+  )
+) +
+  ggplot2::geom_jitter(
+    width = 0.10,
+    height = 0,
+    size = 1.8,
+    alpha = 0.8
+  ) +
+  ggplot2::scale_colour_manual(
+    values = c(
+      PolyM_WR = "#0072B2",
+      PolyM_NR = "#009E73"
+    ),
+    name = NULL
+  ) +
+  ggplot2::scale_y_continuous(
+    limits = c(0, 100),
+    breaks = c(0, 25, 50, 75, 100)
+  ) +
+  ggplot2::labs(
+    title = "Within-specimen profile structure",
+    x = "Taxa accounting for 90% of the profile, n",
+    y = "Most abundant taxon, %"
+  ) +
+  ggplot2::theme_classic(base_size = 9) +
+  ggplot2::theme(
+    plot.title = ggplot2::element_text(face = "bold"),
+    legend.position = "top"
+  )
+
+poly_cmi_threshold_long <- poly_cmi_threshold_tbl %>%
+  dplyr::select(
+    threshold_pct,
+    wr_reference_recovery_pct,
+    nr_result_yield_pct,
+    pct_all_specimens_multitaxon
+  ) %>%
+  tidyr::pivot_longer(
+    -threshold_pct,
+    names_to = "Outcome",
+    values_to = "pct"
+  ) %>%
+  dplyr::mutate(
+    Outcome = dplyr::recode(
+      Outcome,
+      wr_reference_recovery_pct =
+        "ePCR reference retained\n (PolyM_WR)",
+      nr_result_yield_pct =
+        "≥1 taxon reported\n (PolyM_NR)",
+      pct_all_specimens_multitaxon =
+        "≥2 taxa reported\n (all polymicrobial)"
+    )
+  )
+
+p_poly_cmi_B <- ggplot2::ggplot(
+  poly_cmi_threshold_long,
+  ggplot2::aes(
+    x = threshold_pct,
+    y = pct,
+    colour = Outcome
+  )
+) +
+  ggplot2::geom_line(linewidth = 0.55) +
+  ggplot2::geom_point(size = 1.6) +
+  ggplot2::scale_y_continuous(
+    limits = c(0, 100),
+    breaks = c(0, 25, 50, 75, 100)
+  ) +
+  ggplot2::labs(
+    title = "Reporting-threshold sensitivity",
+    x = "Relative-abundance reporting threshold, %",
+    y = "Specimens, %"
+  ) +
+  ggplot2::theme_classic(base_size = 9) +
+  ggplot2::theme(
+  plot.title = ggplot2::element_text(face = "bold"),
+  legend.position = "bottom",
+  legend.title = ggplot2::element_blank(),
+  legend.text = ggplot2::element_text(size = 7),
+  legend.box = "vertical"
+)
+
+FigureS3_polymicrobial_diagnostics <-
+  p_poly_cmi_A +
+  patchwork::plot_spacer() +
+  p_poly_cmi_B +
+  patchwork::plot_layout(
+    widths = c(1, 0.08, 1)
+  ) +
+  patchwork::plot_annotation(
+    tag_levels = "A"
+  )
+
+FigureS3_polymicrobial_diagnostics
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "FigureS3_polymicrobial_profile_structure_and_thresholds.pdf"
+  ),
+  FigureS3_polymicrobial_diagnostics,
+  width = 180,
+  height = 88,
+  units = "mm",
+  device = grDevices::cairo_pdf
+)
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "FigureS3_polymicrobial_profile_structure_and_thresholds.png"
+  ),
+  FigureS3_polymicrobial_diagnostics,
+  width = 180,
+  height = 88,
+  units = "mm",
+  dpi = 600,
+  bg = "white"
+)
+
+```
+
+Clinically interesting questions this notebook answers:
+There are three useful questions supported by the existing code.
+1. When ePCR identifies one organism in a polymicrobial specimen, is that organism also prominent in the 16S profile?
+I calculate:
+- reference recovered or not;
+- reference abundance rank;
+- reference relative abundance;
+- whether it is the top-ranked 16S taxon.    Pasted text
+This is clinically interesting because recovery alone is weaker information than showing that the ePCR organism is also one of the dominant 16S organisms (poly_cmi_ref_summary).
+
+
+2. How complex are the polymicrobial 16S profiles?
+I quantify:
+- number of taxa;
+- abundance of the dominant taxon;
+- top1:top2 ratio;
+- number of taxa accounting for 90% of the profile (n90).
+This answers whether these are genuinely broad mixed profiles or whether many are dominated by one organism plus lower-abundance detections.
+
+
+3. Would a simple abundance reporting threshold make the result more interpretable without losing the ePCR reference?
+I test thresholds from 0 to 20% and calculate:
+- PolyM_WR reference recovery;
+- PolyM_NR result yield;
+- median number of reported taxa;
+- proportion remaining multitaxon;
+- proportion becoming empty.  
+That is a genuinely practical diagnostic-laboratory question and fits the clinical microbiology angle well. It does not classify pathogenicity; it only assesses reporting robustness, which your code states clearly.
+
+Additional questions that are now correctly answered in the expert notebook using Q1–Q4:
+- whether incremental organisms are pathogens;
+- whether therapy could change;
+- broader versus narrower therapy;
+- whether organisms were covered;
+- clinical outcome.

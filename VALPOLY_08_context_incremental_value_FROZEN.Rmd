@@ -1,0 +1,4239 @@
+---
+title: "VALPOLY — Exploratory clinical-context analysis of 136 curated specimens"
+output: html_document
+params:
+  # Same output root as the main VALPOLY Rmd: params$out_dir
+  valpoly_out_dir: "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_modification_after_Expert_discussion"
+---
+
+
+Question: Do anatomical site, specimen material, and prosthetic association provide additional information beyond taxonomic identity and relative abundance when interpreting bacteria detected by 16S rRNA gene sequencing?
+
+# Scope and safeguards
+
+This notebook uses **only** Claire's existing curated 136 specimens (expected n = 136). It describes associations with expert Q1 adjudication, not confirmed infection causality. Curated specimens are a selected subset and must not be used to estimate sequencing success for the whole clinical cohort. The Q1 evaluations are not imputed for unreviewed specimens. The supervised classifier is exploratory: its probabilities are for expert Q1 verdicts, not clinical infection probability. Preserve the original data and all Section 1–7 outputs.
+
+**Metadata source (already generated in your first VALPOLY notebook):** `tables/CMI_submission_tables/03_Source_data_not_for_submission/specimen_context_136.rds`, saved in Section 1.2A from `Expert_Evaluation_summary_CBL.xlsx`. It contains exactly Claire’s 136 specimen records with `Type_of_sample_curated`, `Sample_category`, `Sample_site`, and `Prosthetic`. The established `clinical_context_269.rds` supplies the prevalidated alias-to-`SampleID` crosswalk. **No new specimen metadata, classification rule, or replacement metadata file is created.**
+
+The taxon-level Q1/read-abundance source is `tables/VALPOLY_section6_taxa_clinical_bridge.rds`, created by Section 6. The only analysis objects expected from the established VALPOLY session are `sample_tbl` and `detections`, used for sequencing depth and optional future scoring; run this notebook after the main analysis in the same RStudio session. Results are written to a new `tables/Section8_curated_context` directory, never overwriting the earlier notebooks.
+
+# Consistent specimen-category colours 
+```{r}
+
+VALPOLY_CATEGORY_COLORS <- c(
+  "Abscess"     = "#D98B53",
+  "Bone"        = "#B79AD6",
+  "FFPE tissue" = "#C9A052",
+  "Fluid"       = "#5B9BD5",
+  "Implant"     = "#D17C99",
+  "Swab"        = "#61B39B",
+  "Tissue"      = "#7588BA"
+)
+
+VALPOLY_CATEGORY_LEVELS <- names(
+  VALPOLY_CATEGORY_COLORS
+)
+
+
+```
+
+
+## 8.0 Setup and exact curator-only population
+
+```{r s8-setup}
+required_pkgs <- c("dplyr", "tidyr", "readr", "ggplot2", "lme4",
+                   "broom.mixed", "writexl", "glmnet", "Matrix", "purrr",
+                   "stringr", "tibble", "readxl")
+missing_pkgs <- required_pkgs[
+  !vapply(required_pkgs, requireNamespace, logical(1), quietly = TRUE)
+]
+if (length(missing_pkgs)) stop("Install missing packages: ", paste(missing_pkgs, collapse = ", "))
+
+# Reuse exactly the outputs from the first VALPOLY Rmd (Sections 1, 3, 6).
+valpoly_out8 <- path.expand(params$valpoly_out_dir)
+dir_tab8 <- file.path(valpoly_out8, "tables")
+dir_source8 <- file.path(dir_tab8, "CMI_submission_tables",
+                         "03_Source_data_not_for_submission")
+curated_file8 <- file.path(dir_source8, "specimen_context_136.rds")
+clinical_crosswalk_file8 <- file.path(dir_source8, "clinical_context_269.rds")
+bridge6_file8 <- file.path(dir_tab8, "VALPOLY_section6_taxa_clinical_bridge.rds")
+
+required_files8 <- c(curated_file8, clinical_crosswalk_file8, bridge6_file8)
+if (!all(file.exists(required_files8))) {
+  stop("Missing previous VALPOLY output(s): ",
+       paste(required_files8[!file.exists(required_files8)], collapse = "; "),
+       ". Run Sections 1.2A and 6 first.")
+}
+if (!exists("sample_tbl") || !exists("detections")) {
+  stop("Run Section 8 in the VALPOLY analysis session after sample_tbl and detections exist.")
+}
+
+out8 <- file.path(dir_tab8, "Section8_curated_context")
+dir.create(out8, recursive = TRUE, showWarnings = FALSE)
+# Self-contained figure directory: never overwrite Section 1–7 figures.
+dir_fig8 <- file.path(out8, "figures")
+dir.create(dir_fig8, recursive = TRUE, showWarnings = FALSE)
+
+# Claire's ORIGINAL curated 136 rows; do not derive new annotations.
+specimen_context8 <- readRDS(curated_file8)
+clinical_crosswalk8 <- readRDS(clinical_crosswalk_file8)
+bridge6_8 <- readRDS(bridge6_file8)
+tx_exp8 <- bridge6_8$tx_exp_model
+
+stopifnot(
+  !is.null(tx_exp8),
+  "abundance_linked" %in% names(tx_exp8),
+  "abundance_match_method" %in% names(tx_exp8)
+)
+tx_label_lookup8 <- bridge6_8$tx_label_lookup
+
+stopifnot(nrow(specimen_context8) == 136L,
+          !anyDuplicated(specimen_context8$sample_label),
+          all(c("sample_label", "SampleID_expert", "Type_of_sample_curated",
+                "Sample_category", "Sample_site", "Prosthetic") %in%
+                names(specimen_context8)),
+          !anyDuplicated(clinical_crosswalk8$sample_label),
+          all(c("sample_label", "SampleID_tsv", "group_code") %in%
+                names(clinical_crosswalk8)),
+          !is.null(tx_exp8))
+
+# The clinical 269-row crosswalk was verified in Section 1.2A.
+# Match by sample_label, not by SampleID_expert (a distinct identifier).
+meta8 <- specimen_context8 %>%
+  dplyr::select(sample_label, SampleID_expert, Type_of_sample_curated,
+                Sample_category, Sample_site, Prosthetic, Paraffin) %>%
+  dplyr::inner_join(
+    clinical_crosswalk8 %>%
+      dplyr::select(sample_label, SampleID_tsv, group_code),
+    by = "sample_label", relationship = "one-to-one"
+  ) %>%
+  dplyr::transmute(
+    SampleID = as.character(SampleID_tsv),
+    sample_label = as.character(sample_label),
+    SampleID_expert = as.character(SampleID_expert),
+    group_code_meta = as.character(group_code),
+    Type_of_sample = as.character(Type_of_sample_curated),
+    Sample_category = as.character(Sample_category),
+    Sample_site = as.character(Sample_site),
+    Prosthetic = as.character(Prosthetic),
+    Paraffin = as.character(Paraffin)
+  )
+
+stopifnot(nrow(meta8) == 136L,
+          !anyDuplicated(meta8$SampleID),
+          all(meta8$Prosthetic %in% c("Yes", "No")),
+          !anyNA(meta8$Sample_category), !anyNA(meta8$Sample_site))
+
+# Reuse the original sample_tbl totals, including specimens with zero reads.
+clinical8 <- sample_tbl %>%
+  dplyr::mutate(SampleID = as.character(SampleID),
+                group_code = as.character(group_code)) %>%
+  dplyr::filter(group_code %in% c("ePCR_pos", "ePCR_neg", "PolyM_WR", "PolyM_NR")) %>%
+  dplyr::select(SampleID, group_code, total_reads,
+                dplyr::any_of(c("sequencing_status", "present_in_phyloseq"))) %>%
+  dplyr::inner_join(meta8, by = "SampleID", relationship = "one-to-one")
+stopifnot(nrow(clinical8) == 136L,
+          !anyDuplicated(clinical8$SampleID),
+          all(clinical8$group_code == clinical8$group_code_meta))
+
+clinical8 <- clinical8 %>%
+  dplyr::mutate(depth_16S = as.numeric(total_reads),
+                retained_reads = depth_16S > 0)
+stopifnot(!anyNA(clinical8$depth_16S),
+          all(is.finite(clinical8$depth_16S)),
+          all(clinical8$depth_16S >= 0))
+
+# Outputs below are analysis summaries only: NOT replacement specimen metadata.
+print(clinical8 %>% dplyr::count(group_code))
+print(clinical8 %>% dplyr::count(Sample_category, Sample_site, Prosthetic,
+                                sort = TRUE), n = Inf)
+
+# Verify the palette covers every observed category
+unknown_categories <- setdiff(
+  unique(stats::na.omit(
+    as.character(clinical8$Sample_category)
+  )),
+  VALPOLY_CATEGORY_LEVELS
+)
+
+stopifnot(length(unknown_categories) == 0L)
+
+# Set consistent category order
+clinical8 <- clinical8 %>%
+  dplyr::mutate(
+    Sample_category = factor(
+      Sample_category,
+      levels = VALPOLY_CATEGORY_LEVELS
+    )
+  )
+
+
+
+# Additional metadata for retained-read, non-expert specimens
+additional_file8 <- path.expand(
+  "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_modification_after_Expert_discussion/missing_from_expert_completed_71.xlsx"
+)
+
+stopifnot(file.exists(additional_file8))
+
+sample_key8 <- function(x) {
+  x <- trimws(as.character(x))
+  sub("^\\+", "", x)
+}
+
+additional_meta8 <- readxl::read_excel(
+  additional_file8,
+  sheet = "Sheet1"
+) %>%
+  dplyr::transmute(
+    SampleID = as.character(SampleID),
+    sample_label = sample_key8(sample_label),
+    Type_of_sample = as.character(Type_of_sample),
+    Sample_category = as.character(Sample_category),
+    Sample_site = as.character(Sample_site),
+    annotation_source = "Additional"
+  )
+
+stopifnot(
+  nrow(additional_meta8) == 71L,
+  !anyDuplicated(additional_meta8$SampleID),
+  !anyDuplicated(additional_meta8$sample_label),
+  !anyNA(additional_meta8$Sample_category),
+  !anyNA(additional_meta8$Sample_site)
+)
+
+# Previously validated 136 expert-reviewed specimens
+expert_meta_full8 <- meta8 %>%
+  dplyr::transmute(
+    SampleID = as.character(SampleID),
+    sample_label = sample_key8(sample_label),
+    Type_of_sample = as.character(Type_of_sample),
+    Sample_category = as.character(Sample_category),
+    Sample_site = as.character(Sample_site),
+    annotation_source = "Expert"
+  )
+
+# Ensure no specimen appears in both sources
+stopifnot(
+  length(intersect(
+    expert_meta_full8$SampleID,
+    additional_meta8$SampleID
+  )) == 0L
+)
+
+# Combine source annotations without modifying expert metadata
+all_context8 <- dplyr::bind_rows(
+  expert_meta_full8,
+  additional_meta8
+)
+
+# Harmonize the anatomical-site spelling only.
+# Clinical classification of Ep_2044 requires separate review.
+all_context8 <- all_context8 %>%
+  dplyr::mutate(
+    Sample_site = dplyr::recode(
+      Sample_site,
+      "Skin& Soft tissu" = "Skin & Soft Tissue"
+    )
+  )
+
+# Full clinical cohort, including zero-read specimens
+clinical_all8 <- sample_tbl %>%
+  dplyr::filter(
+    as.character(group_code) %in%
+      c("ePCR_pos", "ePCR_neg", "PolyM_WR", "PolyM_NR")
+  ) %>%
+  dplyr::transmute(
+    SampleID = as.character(SampleID),
+    sample_label = sample_key8(sample_label),
+    group_code = as.character(group_code),
+    depth_16S = as.numeric(total_reads)
+  ) %>%
+  dplyr::left_join(
+    all_context8 %>%
+      dplyr::select(
+        SampleID,
+        sample_label_metadata = sample_label,
+        Type_of_sample,
+        Sample_category,
+        Sample_site,
+        annotation_source
+      ),
+    by = "SampleID",
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::mutate(
+    retained_reads = depth_16S > 0,
+    metadata_available = !is.na(annotation_source)
+  )
+
+# Check both SampleID and sample_label crosswalks
+stopifnot(
+  nrow(clinical_all8) == 269L,
+  !anyDuplicated(clinical_all8$SampleID),
+  all(
+    clinical_all8$sample_label[
+      clinical_all8$metadata_available
+    ] ==
+    clinical_all8$sample_label_metadata[
+      clinical_all8$metadata_available
+    ]
+  )
+)
+
+# Audit retained-read specimens against metadata coverage
+coverage8 <- clinical_all8 %>%
+  dplyr::count(
+    retained_reads,
+    metadata_available,
+    name = "n"
+  )
+
+print(coverage8, n = Inf)
+
+# Missing metadata among specimens with retained reads
+missing_retained8 <- clinical_all8 %>%
+  dplyr::filter(
+    retained_reads,
+    !metadata_available
+  )
+
+print(missing_retained8, n = Inf)
+
+stopifnot(
+  sum(clinical_all8$retained_reads) == 207L,
+  sum(clinical_all8$metadata_available) == 207L,
+  nrow(missing_retained8) == 0L,
+  all(clinical_all8$retained_reads ==
+        clinical_all8$metadata_available)
+)
+
+# Retained-read cohort with specimen annotations
+clinical_annotated8 <- clinical_all8 %>%
+  dplyr::filter(retained_reads, metadata_available)
+
+stopifnot(
+  nrow(clinical_annotated8) == 207L
+)
+
+# Save reproducible audits
+readr::write_tsv(
+  coverage8,
+  file.path(out8, "S8_metadata_coverage_audit.tsv")
+)
+
+readr::write_tsv(
+  clinical_all8,
+  file.path(out8, "S8_full_clinical_cohort_context.tsv")
+)
+
+# Flag source-derived provisional classifications
+provisional_samples8 <- clinical_annotated8 %>%
+  dplyr::filter(
+    SampleID %in% c("QP_9137", "QP_8948", "QP_8481")
+  )
+
+print(provisional_samples8, n = Inf)
+
+```
+
+# 8.1 Sequencing depth among all 207 retained-read specimens
+
+Use all 136 curated specimens including zero-read cases. The descriptive success endpoint is `depth_16S > 0` (retained reads), not a clinically validated interpretable-result threshold. Sample-type differences may reflect specimen selection, run/batch, or laboratory handling.
+
+```{r s8-depth}
+
+stopifnot(
+  nrow(clinical_annotated8) == 207L,
+  all(clinical_annotated8$retained_reads),
+  !anyNA(clinical_annotated8$Sample_category),
+  !anyNA(clinical_annotated8$Sample_site)
+)
+
+# Check category and site labels before plotting
+print(
+  clinical_annotated8 %>%
+    dplyr::count(Sample_category, sort = TRUE),
+  n = Inf
+)
+
+print(
+  clinical_annotated8 %>%
+    dplyr::count(Sample_site, sort = TRUE),
+  n = Inf
+)
+
+# Do not silently harmonize clinically ambiguous site labels.
+unknown_categories8 <- setdiff(
+  unique(clinical_annotated8$Sample_category),
+  VALPOLY_CATEGORY_LEVELS
+)
+
+unknown_sites8 <- setdiff(
+  unique(clinical_annotated8$Sample_site),
+  c(
+    "Bone & Joint",
+    "Cardiovascular",
+    "CNS",
+    "Genital",
+    "Head & Neck",
+    "Intra-abdominal",
+    "Respiratory",
+    "Skin & Soft Tissue",
+    "Unknown"
+  )
+)
+
+print(unknown_categories8)
+print(unknown_sites8)
+
+stopifnot(
+  length(unknown_categories8) == 0L,
+  length(unknown_sites8) == 0L
+)
+
+# Summarise read depth by group
+summarise_depth8 <- function(dat, variable) {
+  dat %>%
+    dplyr::group_by(.data[[variable]]) %>%
+    dplyr::summarise(
+      n_specimens = dplyr::n(),
+      median_reads = stats::median(depth_16S),
+      q1_reads = as.numeric(
+        stats::quantile(depth_16S, 0.25)
+      ),
+      q3_reads = as.numeric(
+        stats::quantile(depth_16S, 0.75)
+      ),
+      min_reads = min(depth_16S),
+      max_reads = max(depth_16S),
+      .groups = "drop"
+    ) %>%
+    dplyr::rename(
+      stratum = dplyr::all_of(variable)
+    ) %>%
+    dplyr::mutate(
+      variable = variable,
+      .before = 1
+    )
+}
+
+s8_depth <- dplyr::bind_rows(
+  summarise_depth8(clinical_annotated8, "Sample_category"),
+  summarise_depth8(clinical_annotated8, "Sample_site"),
+  summarise_depth8(clinical_annotated8, "group_code")
+)
+
+print(s8_depth, n = Inf)
+
+readr::write_tsv(
+  s8_depth,
+  file.path(out8, "S8_read_depth_207_specimens.tsv")
+)
+
+# Figure S8: read depth by specimen category
+p_depth8 <- ggplot2::ggplot(
+  clinical_annotated8,
+  ggplot2::aes(
+    x = factor(
+      Sample_category,
+      levels = VALPOLY_CATEGORY_LEVELS
+    ),
+    y = log10(depth_16S + 1),
+    fill = Sample_category
+  )
+) +
+  ggplot2::geom_boxplot(
+    width = 0.65,
+    alpha = 0.4,
+    outlier.shape = NA
+  ) +
+  ggplot2::geom_jitter(
+    width = 0.13,
+    size = 1.5,
+    alpha = 0.7
+  ) +
+  ggplot2::scale_fill_manual(
+    values = VALPOLY_CATEGORY_COLORS
+  ) +
+  ggplot2::labs(
+    x = "Specimen category",
+    y = expression(log[10]("Retained 16S reads + 1")),
+    title = "Sequencing depth across 207 retained-read specimens"
+  ) +
+  ggplot2::theme_classic(base_size = 11) +
+  ggplot2::theme(
+    axis.text.x = ggplot2::element_text(
+      angle = 35,
+      hjust = 1
+    ),
+    legend.position = "none"
+  )
+
+print(p_depth8)
+
+ggplot2::ggsave(
+  filename = file.path(
+    out8,
+    "FigureS8_read_depth_207_specimens.pdf"
+  ),
+  plot = p_depth8,
+  width = 180,
+  height = 110,
+  units = "mm"
+)
+
+# Exploratory unadjusted comparison
+if (dplyr::n_distinct(clinical_annotated8$Sample_category) > 1L) {
+  print(
+    stats::kruskal.test(
+      depth_16S ~ Sample_category,
+      data = clinical_annotated8
+    )
+  )
+}
+
+```
+### 8.1B Anatomical site and ePCR-group distribution
+
+We should now examine the distribution of anatomical site and specimen category across the four ePCR groups. This will help us understand whether the difference in sequencing depth could partly reflect how specimens were selected into those groups.
+
+```{r s8-site-epcr}
+# Site distribution among all 207 retained-read specimens
+site_epcr8 <- clinical_annotated8 %>%
+  dplyr::count(
+    Sample_site,
+    group_code,
+    name = "n_specimens"
+  )
+
+print(site_epcr8, n = Inf)
+
+# Material category by ePCR group
+category_epcr8 <- clinical_annotated8 %>%
+  dplyr::count(
+    Sample_category,
+    group_code,
+    name = "n_specimens"
+  )
+
+readr::write_tsv(
+  category_epcr8,
+  file.path(out8, "S8_category_by_ePCR_group_207.tsv")
+)
+
+print(category_epcr8, n = Inf)
+
+# Compare expert-reviewed and additional specimens
+selection8 <- clinical_annotated8 %>%
+  dplyr::count(
+    annotation_source,
+    group_code,
+    Sample_site,
+    name = "n_specimens"
+  )
+
+print(selection8, n = Inf)
+
+
+readr::write_tsv(
+  selection8,
+  file.path(out8, "S8_expert_vs_additional_selection.tsv")
+)
+
+```
+
+## 8.2 Taxon-level adjudication dataset and audit
+
+Only resolved Q1 evaluations with a documented abundance linkage contribute to the pathogen-versus-contaminant models. Original strict taxonomic matches and additional audited matches are distinguished using `abundance_match_method`. Unresolved Q1 evaluations remain in the audit but are excluded from binary models. Abundances are based on pre-decontamination 16S detections.
+
+```{r s8-adjudications}
+
+
+# 1. Link expert Q1 evaluations to Claire's curated metadata
+needed_exp8 <- c(
+  "ExpertRow", "SampleID", "Taxon_16S",
+  "Verdict_lab", "n_raw_matches",
+  "reads", "rel_ab_pct",
+  "abundance_linked", "abundance_match_method"
+)
+
+stopifnot(
+  all(needed_exp8 %in% names(tx_exp8))
+)
+
+q1_8_all <- tx_exp8 %>%
+  dplyr::mutate(
+    SampleID = as.character(SampleID)
+  ) %>%
+  dplyr::select(
+    -dplyr::any_of(c(
+      "Sample_category",
+      "Sample_site",
+      "Prosthetic",
+      "Type_of_sample",
+      "Paraffin"
+    ))
+  ) %>%
+  dplyr::inner_join(
+    meta8,
+    by = "SampleID",
+    relationship = "many-to-one"
+  )
+
+# 2. Audit taxonomy linkage and Q1 verdicts
+q1_8_audit <- q1_8_all %>%
+  dplyr::count(
+    n_raw_matches,
+    Verdict_lab,
+    abundance_match_method,
+    name = "n"
+  )
+
+readr::write_tsv(
+  q1_8_audit,
+  file.path(
+    out8,
+    "S8_Q1_linkage_and_verdict_audit.tsv"
+  )
+)
+
+print(q1_8_audit, n = Inf)
+
+# 3. Prepare abundance transformation
+positive_relab8 <- q1_8_all$rel_ab_pct[
+  is.finite(q1_8_all$rel_ab_pct) &
+    q1_8_all$rel_ab_pct > 0
+]
+
+pseudo_rel8 <- if (length(positive_relab8)) {
+  min(positive_relab8) / 2
+} else {
+  0.01
+}
+
+# 4. Create model-ready resolved Q1 dataset
+q1_8 <- q1_8_all %>%
+  dplyr::filter(
+    dplyr::coalesce(abundance_linked, FALSE),
+    Verdict_lab %in% c("Pathogen", "Contaminant"),
+    is.finite(reads),
+    is.finite(rel_ab_pct)
+  ) %>%
+  dplyr::mutate(
+    pathogen = as.integer(Verdict_lab == "Pathogen"),
+    log10_rel = log10(rel_ab_pct + pseudo_rel8),
+    log10_reads = log10(reads + 1),
+    SampleID = factor(SampleID),
+    taxon_unit = factor(Taxon_16S)
+  )
+
+# 5. Final inclusion/exclusion audit
+q1_model_audit8 <- q1_8_all %>%
+  dplyr::mutate(
+    model_status = dplyr::case_when(
+      Verdict_lab == "Unresolved" ~
+        "Unresolved Q1",
+
+      !dplyr::coalesce(abundance_linked, FALSE) ~
+        "No defensible abundance link",
+
+      !is.finite(reads) |
+        !is.finite(rel_ab_pct) ~
+        "Missing abundance",
+
+      TRUE ~
+        "Included"
+    )
+  ) %>%
+  dplyr::count(
+    Verdict_lab,
+    model_status,
+    name = "n"
+  )
+
+print(q1_model_audit8, n = Inf)
+
+# 6. Validate counts and prevent duplicated expert rows
+stopifnot(
+  nrow(q1_8_all) == 500L,
+
+  sum(q1_8_all$Verdict_lab == "Pathogen") == 270L,
+  sum(q1_8_all$Verdict_lab == "Contaminant") == 116L,
+  sum(q1_8_all$Verdict_lab == "Unresolved") == 114L,
+
+  nrow(q1_8) == 385L,
+  sum(q1_8$pathogen == 1) == 269L,
+  sum(q1_8$pathogen == 0) == 116L,
+
+  !anyDuplicated(q1_8_all$ExpertRow),
+  !anyDuplicated(q1_8$ExpertRow)
+)
+
+# 7. Summarise the final linked dataset
+q1_8_summary <- q1_8 %>%
+  dplyr::summarise(
+    n_evaluations = dplyr::n(),
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_taxa = dplyr::n_distinct(taxon_unit),
+    n_pathogens = sum(pathogen == 1),
+    n_contaminants = sum(pathogen == 0)
+  )
+
+print(q1_8_summary)
+
+print(
+  q1_8 %>%
+    dplyr::count(
+      Verdict_lab,
+      abundance_match_method,
+      name = "n"
+    ),
+  n = Inf
+)
+
+
+# 8. Sensitivity dataset: original strict taxonomy matches
+q1_8_strict <- q1_8 %>%
+  dplyr::filter(
+    abundance_match_method == "exact_taxonomy_suffix"
+  )
+
+stopifnot(
+  nrow(q1_8_strict) == 379L
+)
+
+# 9. Export analysis tables
+readr::write_tsv(
+  q1_8 %>%
+    dplyr::select(
+      ExpertRow,
+      SampleID,
+      Taxon_16S,
+      Verdict_lab,
+      reads,
+      rel_ab_pct,
+      abundance_match_method,
+      Sample_category,
+      Sample_site,
+      Prosthetic
+    ),
+  file.path(
+    out8,
+    "S8_resolved_Q1_detection_level.tsv"
+  )
+)
+
+readr::write_tsv(
+  q1_model_audit8,
+  file.path(
+    out8,
+    "S8_Q1_model_inclusion_audit.tsv"
+  )
+)
+
+```
+
+## 8.3 Pathogen versus contaminant: descriptive clinical context
+
+A pathogen fraction is `n_pathogen / (n_pathogen+n_contaminant)` among linked, resolved Q1 evaluations, **not diagnostic sensitivity or specificity**. Repeated taxa within specimens and repeated specimens from a patient make simple binomial intervals descriptive only.
+
+summarizes Pathogen and Contaminant evaluations by anatomical site, specimen category and prosthetic association.
+
+```{r s8-q1-descriptive}
+s8_q1_context <- function(grp) {
+  q1_8 %>%
+    dplyr::group_by(.data[[grp]]) %>%
+    dplyr::summarise(n_evaluations = dplyr::n(),
+                     n_specimens = dplyr::n_distinct(SampleID),
+                     n_pathogen = sum(pathogen),
+                     n_contaminant = sum(1L - pathogen),
+                     pct_pathogen = 100 * mean(pathogen),
+                     median_rel_ab_pathogen = if (any(pathogen == 1)) median(rel_ab_pct[pathogen == 1]) else NA_real_,
+                     median_rel_ab_contaminant = if (any(pathogen == 0)) median(rel_ab_pct[pathogen == 0]) else NA_real_,
+                     .groups = "drop") %>%
+    dplyr::rename(stratum = dplyr::all_of(grp)) %>%
+    dplyr::mutate(variable = grp, .before = 1)
+}
+s8_q1_summary <- dplyr::bind_rows(s8_q1_context("Sample_site"),
+                                    s8_q1_context("Sample_category"),
+                                    s8_q1_context("Prosthetic"))
+write_tsv(s8_q1_summary, file.path(out8, "S8_Q1_verdict_by_context.tsv"))
+print(s8_q1_summary, n = Inf)
+
+# Cross-tabulation to inspect confounding and sparse site × category cells.
+print(clinical8 %>% dplyr::count(Sample_site, Sample_category, Prosthetic, sort = TRUE), n = Inf)
+```
+
+### 8.3B Relative-abundance thresholds by anatomical site
+# we want to know whether a fixed relative-abundance threshold might exclude organisms that experts considered clinically relevant.
+add a separate analysis to examine the distribution of relative abundance among adjudicated pathogens and contaminants.
+The main comparisons are:
+1. Do pathogen-classified taxa frequently have relative abundances below 1% in certain anatomical sites?
+2. How do those percentages compare with contaminant-classified taxa from the same site?
+3. Are apparent differences supported by enough specimens, rather than a few samples containing many taxon evaluations?
+
+```{r s8-site-abundance-thresholds}
+
+# Exploratory thresholds, not validated clinical cutoffs.
+thresholds8 <- c(0.1, 1, 5, 10)
+
+# Exclude Unknown sites from site-specific interpretation,
+# but preserve the original q1_8 dataset unchanged.
+site_abundance8 <- q1_8 %>%
+  dplyr::filter(
+    !is.na(Sample_site),
+    !Sample_site %in% c("Unknown", "Not classified", "")
+  )
+
+# Summarise site-specific pathogen and contaminant abundance
+site_abundance_summary8 <- site_abundance8 %>%
+  dplyr::group_by(Sample_site, Verdict_lab) %>%
+  dplyr::summarise(
+    n_evaluations = dplyr::n(),
+    n_specimens = dplyr::n_distinct(SampleID),
+    median_rel_ab_pct = stats::median(rel_ab_pct),
+    q1_rel_ab_pct = as.numeric(
+      stats::quantile(rel_ab_pct, 0.25)
+    ),
+    q3_rel_ab_pct = as.numeric(
+      stats::quantile(rel_ab_pct, 0.75)
+    ),
+    .groups = "drop"
+  )
+
+print(site_abundance_summary8, n = Inf)
+
+# Number and percentage of evaluations below each threshold
+site_threshold8 <- tidyr::crossing(
+  site_abundance8,
+  threshold_pct = thresholds8
+) %>%
+  dplyr::group_by(
+    Sample_site,
+    Verdict_lab,
+    threshold_pct
+  ) %>%
+  dplyr::summarise(
+    n_evaluations = dplyr::n(),
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_below = sum(rel_ab_pct < threshold_pct),
+    pct_below = 100 * n_below / n_evaluations,
+    n_specimens_below = dplyr::n_distinct(
+      SampleID[rel_ab_pct < threshold_pct]
+    ),
+    .groups = "drop"
+  )
+
+print(site_threshold8, n = Inf)
+
+# Recheck that the analysis retains all eligible Q1 rows
+stopifnot(
+  nrow(site_abundance8) <= nrow(q1_8),
+  sum(site_abundance_summary8$n_evaluations) ==
+    nrow(site_abundance8),
+  all(site_threshold8$n_below <=
+        site_threshold8$n_evaluations)
+)
+
+readr::write_tsv(
+  site_abundance_summary8,
+  file.path(out8, "S8_abundance_by_site_and_Q1.tsv")
+)
+
+readr::write_tsv(
+  site_threshold8,
+  file.path(out8, "S8_abundance_thresholds_by_site.tsv")
+)
+
+```
+
+### 8.3C Specimen-level audit of low-abundance pathogen evaluations
+
+```{r s8-low-abundance-specimen-audit}
+
+# Identify which specimens contribute pathogen evaluations below 1%
+low_pathogen_specimens8 <- q1_8 %>%
+  dplyr::filter(
+    pathogen == 1L,
+    rel_ab_pct < 1,
+    !is.na(Sample_site),
+    !Sample_site %in% c("Unknown", "Not classified", "")
+  ) %>%
+  dplyr::group_by(
+    Sample_site,
+    SampleID,
+    group_code_meta
+  ) %>%
+  dplyr::summarise(
+    n_low_abundance_pathogens = dplyr::n(),
+    taxa = paste(unique(as.character(Taxon_16S)), collapse = "; "),
+    min_rel_ab_pct = min(rel_ab_pct),
+    max_rel_ab_pct = max(rel_ab_pct),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(
+    Sample_site,
+    dplyr::desc(n_low_abundance_pathogens)
+  )
+
+print(low_pathogen_specimens8, n = Inf, width = Inf)
+
+# Summarise concentration of low-abundance pathogen evaluations
+low_pathogen_concentration8 <- low_pathogen_specimens8 %>%
+  dplyr::group_by(Sample_site) %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n(),
+    n_low_abundance_evaluations = sum(n_low_abundance_pathogens),
+    max_evaluations_one_specimen = max(n_low_abundance_pathogens),
+    .groups = "drop"
+  )
+
+print(low_pathogen_concentration8, n = Inf)
+
+# Strict-linkage sensitivity: original exact taxonomy matches only
+strict_threshold8 <- q1_8_strict %>%
+  dplyr::filter(
+    pathogen == 1L,
+    !is.na(Sample_site),
+    !Sample_site %in% c("Unknown", "Not classified", "")
+  ) %>%
+  dplyr::group_by(Sample_site) %>%
+  dplyr::summarise(
+    n_pathogen_evaluations = dplyr::n(),
+    n_below_1pct = sum(rel_ab_pct < 1),
+    pct_below_1pct = 100 * mean(rel_ab_pct < 1),
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_specimens_below_1pct =
+      dplyr::n_distinct(SampleID[rel_ab_pct < 1]),
+    .groups = "drop"
+  )
+
+print(strict_threshold8, n = Inf)
+
+readr::write_tsv(
+  low_pathogen_specimens8,
+  file.path(out8, "S8_low_abundance_pathogens_by_specimen.tsv")
+)
+
+readr::write_tsv(
+  low_pathogen_concentration8,
+  file.path(out8, "S8_low_abundance_concentration_by_site.tsv")
+)
+
+readr::write_tsv(
+  strict_threshold8,
+  file.path(out8, "S8_strict_linkage_threshold_sensitivity.tsv")
+)
+
+```
+
+### 8.3D Publication-ready tables
+
+Table 8.3A: Anatomical site, number of specimens, pathogen/contaminant evaluations, median relative abundances (IQR), and pathogens below 1%.
+Table 8.3B: Specimen category and prosthetic association, with counts, pathogen fractions and relative-abundance summaries.
+
+Supplementary Table 8.3C: The complete threshold analysis (0.1%, 1%, 5%, 10%) together with the strict-taxonomy sensitivity analysis.
+
+```{r s8-publication-tables}
+
+stopifnot(
+  exists("s8_q1_summary"),
+  exists("site_abundance_summary8"),
+  exists("site_threshold8"),
+  exists("strict_threshold8"),
+  exists("low_pathogen_concentration8")
+)
+
+# Formatting functions
+fmt_pct8 <- function(x, digits = 1) {
+  ifelse(is.na(x), "NA", sprintf(paste0("%.", digits, "f"), x))
+}
+
+fmt_ab8 <- function(x) {
+  ifelse(is.na(x), "NA", formatC(x, format = "fg", digits = 3))
+}
+
+fmt_median_iqr8 <- function(median, q1, q3) {
+  paste0(
+    fmt_ab8(median),
+    " (", fmt_ab8(q1), "–", fmt_ab8(q3), ")"
+  )
+}
+
+fmt_count_pct8 <- function(n, denom) {
+  ifelse(
+    is.na(denom) | denom == 0,
+    "NA",
+    sprintf("%d/%d (%.1f%%)", n, denom, 100 * n / denom)
+  )
+}
+
+
+# TABLE A — Anatomical site
+site_verdict8 <- s8_q1_summary %>%
+  dplyr::filter(variable == "Sample_site") %>%
+  dplyr::select(
+    Sample_site = stratum,
+    n_evaluations,
+    n_specimens,
+    n_pathogen,
+    n_contaminant,
+    pct_pathogen
+  )
+
+site_abundance_wide8 <- site_abundance_summary8 %>%
+  dplyr::mutate(
+    median_IQR = fmt_median_iqr8(
+      median_rel_ab_pct,
+      q1_rel_ab_pct,
+      q3_rel_ab_pct
+    )
+  ) %>%
+  dplyr::select(
+    Sample_site,
+    Verdict_lab,
+    median_IQR
+  ) %>%
+  tidyr::pivot_wider(
+    names_from = Verdict_lab,
+    values_from = median_IQR,
+    names_prefix = "abundance_"
+  )
+
+site_1pct8 <- site_threshold8 %>%
+  dplyr::filter(
+    Verdict_lab == "Pathogen",
+    threshold_pct == 1
+  ) %>%
+  dplyr::transmute(
+    Sample_site,
+    pathogen_below_1pct =
+      fmt_count_pct8(n_below, n_evaluations),
+    n_specimens_below_1pct = n_specimens_below
+  )
+site_strict8 <- strict_threshold8 %>%
+  dplyr::transmute(
+    Sample_site,
+    strict_pathogen_below_1pct =
+      fmt_count_pct8(n_below_1pct, n_pathogen_evaluations)
+  )
+
+table_site8 <- site_verdict8 %>%
+  dplyr::left_join(
+    site_abundance_wide8,
+    by = "Sample_site"
+  ) %>%
+  dplyr::left_join(
+    site_1pct8,
+    by = "Sample_site"
+  ) %>%
+  dplyr::left_join(
+    site_strict8,
+    by = "Sample_site"
+  ) %>%
+  dplyr::arrange(dplyr::desc(n_evaluations)) %>%
+  dplyr::mutate(
+    pathogen_fraction =
+      sprintf("%d/%d (%.1f%%)",
+              n_pathogen, n_evaluations, pct_pathogen)
+  ) %>%
+  dplyr::select(
+    Sample_site,
+    n_specimens,
+    n_evaluations,
+    pathogen_fraction,
+    abundance_Pathogen,
+    abundance_Contaminant,
+    pathogen_below_1pct,
+    n_specimens_below_1pct,
+    strict_pathogen_below_1pct
+  )
+
+print(table_site8, n = Inf, width = Inf)
+
+readr::write_tsv(
+  table_site8,
+  file.path(out8, "Table_8_3A_anatomical_site.tsv")
+)
+
+# TABLE B — Specimen category and prosthetic association
+table_context8 <- s8_q1_summary %>%
+  dplyr::filter(
+    variable %in% c("Sample_category", "Prosthetic")
+  ) %>%
+  dplyr::mutate(
+    pathogen_fraction =
+      fmt_count_pct8(n_pathogen, n_evaluations),
+    pathogen_median_pct =
+      fmt_ab8(median_rel_ab_pathogen),
+    contaminant_median_pct =
+      fmt_ab8(median_rel_ab_contaminant)
+  ) %>%
+  dplyr::select(
+    variable,
+    stratum,
+    n_specimens,
+    n_evaluations,
+    pathogen_fraction,
+    n_contaminant,
+    pathogen_median_pct,
+    contaminant_median_pct
+  )
+
+print(table_context8, n = Inf, width = Inf)
+
+readr::write_tsv(
+  table_context8,
+  file.path(out8, "Table_8_3B_category_prosthetic.tsv")
+)
+
+
+# TABLE S — Full threshold results
+table_threshold8 <- site_threshold8 %>%
+  dplyr::mutate(
+    below_threshold =
+      fmt_count_pct8(n_below, n_evaluations)
+  ) %>%
+  dplyr::select(
+    Sample_site,
+    Verdict_lab,
+    threshold_pct,
+    n_specimens,
+    n_evaluations,
+    below_threshold,
+    n_specimens_below
+  ) %>%
+  dplyr::arrange(
+    Sample_site,
+    Verdict_lab,
+    threshold_pct
+  )
+
+print(table_threshold8, n = Inf)
+
+readr::write_tsv(
+  table_threshold8,
+  file.path(out8, "Table_S8_3C_thresholds.tsv")
+)
+
+
+# Render tables in HTML R Markdown
+knitr::kable(
+  table_site8,
+  caption = paste(
+    "Expert Q1 adjudication, relative abundance, and",
+    "low-abundance pathogen evaluations by anatomical site."
+  ),
+  align = "l"
+)
+
+knitr::kable(
+  table_context8,
+  caption = paste(
+    "Expert Q1 adjudication by specimen category",
+    "and prosthetic association."
+  ),
+  align = "l"
+)
+
+knitr::kable(
+  table_threshold8,
+  caption = paste(
+    "Relative-abundance threshold sensitivity",
+    "by anatomical site and expert Q1 verdict."
+  ),
+  align = "l"
+)
+
+# Save publication-formatted tables as standalone HTML files
+save_publication_table8 <- function(data, filename, caption) {
+  tab <- knitr::kable(
+    data,
+    format = "html",
+    caption = caption,
+    escape = TRUE
+  )
+
+  html <- paste0(
+    "<!DOCTYPE html><html><head><meta charset='UTF-8'>",
+    "<style>",
+    "body{font-family:Arial,sans-serif;margin:35px;}",
+    "table{border-collapse:collapse;width:100%;font-size:11pt;}",
+    "th,td{padding:9px;border-bottom:1px solid #ddd;text-align:left;}",
+    "th{border-top:2px solid #333;border-bottom:2px solid #333;}",
+    "caption{font-weight:bold;text-align:left;margin-bottom:15px;}",
+    "</style></head><body>",
+    as.character(tab),
+    "</body></html>"
+  )
+
+  writeLines(html, file.path(out8, filename))
+}
+
+save_publication_table8(
+  table_site8,
+  "Table_8_3A_anatomical_site.html",
+  "Table 8.3A. Expert Q1 adjudication and relative abundance by anatomical site"
+)
+
+save_publication_table8(
+  table_context8,
+  "Table_8_3B_category_prosthetic.html",
+  "Table 8.3B. Expert Q1 adjudication by specimen category and prosthetic association"
+)
+
+save_publication_table8(
+  table_threshold8,
+  "Table_S8_3C_thresholds.html",
+  "Supplementary Table 8.3C. Relative-abundance thresholds by anatomical site"
+)
+
+
+
+
+# Section 8.3E — Export publication-formatted tables
+
+
+publication_dir8 <- file.path(out8, "publication_tables")
+dir.create(publication_dir8, recursive = TRUE, showWarnings = FALSE)
+
+# Clean formatting without changing numerical results
+clean_publication8 <- function(x) {
+  x %>%
+    mutate(
+      across(
+        where(is.character),
+        ~ {
+          z <- trimws(.x)
+          z <- gsub(" *– *", "–", z)
+          z[is.na(z) | z == "NA"] <- "—"
+          z
+        }
+      )
+    )
+}
+
+pub_site8 <- clean_publication8(table_site8)
+pub_context8 <- clean_publication8(table_context8)
+pub_threshold8 <- clean_publication8(table_threshold8)
+
+# Use stable, readable column labels
+names(pub_site8) <- c(
+  "Anatomical site",
+  "Specimens, n",
+  "Q1 evaluations, n",
+  "Pathogen, n/N (%)",
+  "Pathogen abundance, median (IQR), %",
+  "Contaminant abundance, median (IQR), %",
+  "Pathogens below 1%, n/N (%)",
+  "Specimens with pathogens below 1%, n",
+  "Strict matches below 1%, n/N (%)"
+)
+
+names(pub_context8) <- c(
+  "Context variable",
+  "Category",
+  "Specimens, n",
+  "Q1 evaluations, n",
+  "Pathogen, n/N (%)",
+  "Contaminant evaluations, n",
+  "Pathogen abundance, median, %",
+  "Contaminant abundance, median, %"
+)
+
+names(pub_threshold8) <- c(
+  "Anatomical site",
+  "Q1 verdict",
+  "Threshold, %",
+  "Specimens, n",
+  "Q1 evaluations, n",
+  "Below threshold, n/N (%)",
+  "Contributing specimens, n"
+)
+
+# Save formatted tables in standalone HTML documents
+save_html_table8 <- function(dat, filename, caption) {
+
+  html_table <- knitr::kable(
+    dat,
+    format = "html",
+    caption = caption,
+    escape = TRUE,
+    table.attr = 'class="publication-table"'
+  )
+
+  html <- paste0(
+    '<!DOCTYPE html><html><head><meta charset="UTF-8">',
+    '<style>',
+    'body {font-family: Arial, sans-serif; margin: 32px;}',
+    'table {border-collapse: collapse; width: 100%; font-size: 11px;}',
+    'th, td {padding: 7px 9px; border-bottom: 1px solid #ddd;',
+    'vertical-align: top; text-align: left;}',
+    'th {border-top: 2px solid #333; border-bottom: 2px solid #333;',
+    'background: #f5f5f5;}',
+    'caption {font-weight: bold; text-align: left;',
+    'font-size: 14px; padding-bottom: 14px;}',
+    'tr:nth-child(even) {background: #fafafa;}',
+    '@page {size: A4 landscape; margin: 12mm;}',
+    '</style></head><body>',
+    as.character(html_table),
+    '</body></html>'
+  )
+
+  writeLines(html, file.path(publication_dir8, filename))
+}
+
+save_html_table8(
+  pub_site8,
+  "Table_8_3A_anatomical_site.html",
+  "Table 8.3A. Expert Q1 adjudication and relative abundance by anatomical site"
+)
+
+save_html_table8(
+  pub_context8,
+  "Table_8_3B_category_prosthetic.html",
+  "Table 8.3B. Expert Q1 adjudication by specimen category and prosthetic association"
+)
+
+save_html_table8(
+  pub_threshold8,
+  "Table_S8_3C_thresholds.html",
+  "Supplementary Table 8.3C. Relative-abundance thresholds by anatomical site"
+)
+
+# Editable publication tables in one Excel file
+writexl::write_xlsx(
+  list(
+    "Anatomical site" = pub_site8,
+    "Category and prosthetic" = pub_context8,
+    "Thresholds" = pub_threshold8
+  ),
+  path = file.path(
+    publication_dir8,
+    "VALPOLY_Section8_3_publication_tables.xlsx"
+  )
+)
+
+print(list.files(publication_dir8, full.names = TRUE))
+
+```
+
+## 8.4 Mixed-effects models, kept intentionally small
+
+Fit abundance + ONE clinical-context predictor at a time. This avoids forcing highly correlated `Sample_site`, `Sample_category`, and `Prosthetic` into a model with sparse strata. Site groups are predeclared here for feasibility (three frequent sites and Other named); Unknown is excluded from the site-specific model rather than treated as anatomical evidence. Do not infer causality from odds ratios.
+
+```{r s8-mixed-models}
+q1_8 <- q1_8 %>%
+  dplyr::mutate(
+    site_model = dplyr::case_when(
+      Sample_site %in% c("Bone & Joint", "Respiratory", "Head & Neck") ~ Sample_site,
+      Sample_site %in% c("Unknown", "Not classified", "") | is.na(Sample_site) ~ NA_character_,
+      TRUE ~ "Other named site"
+    ),
+    category_model = dplyr::case_when(
+      Sample_category %in% c("Fluid", "Tissue", "Abscess", "Implant") ~ Sample_category,
+      TRUE ~ "Other material"
+    ),
+    Prosthetic = factor(Prosthetic, levels = c("No", "Yes"))
+  )
+ctrl8 <- lme4::glmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5))
+fit_mixed8 <- function(formula, data) {
+  out <- tryCatch(
+    lme4::glmer(formula, data = data, family = stats::binomial(), control = ctrl8),
+    error = function(e) e
+  )
+  if (inherits(out, "error")) stop("GLMM failed: ", conditionMessage(out))
+  if (lme4::isSingular(out) || length(out@optinfo$conv$lme4$messages)) {
+    warning("Singular or nonconverged model: do not interpret until diagnosed")
+  }
+  out
+}
+
+# Use the SAME rows for the nested base and extended model of each comparison.
+fit_comparison8 <- function(data, predictor, title) {
+
+  dat <- data %>%
+    dplyr::filter(
+      !is.na(.data[[predictor]]),
+      is.finite(log10_rel),
+      !is.na(pathogen)
+    ) %>%
+    droplevels()
+
+  n <- nrow(dat)
+  n_specimens <- dplyr::n_distinct(dat$SampleID)
+
+  empty_result <- function(status, detail = NA_character_) {
+    tibble::tibble(
+      comparison = title,
+      predictor = predictor,
+      n = n,
+      n_specimens = n_specimens,
+      LR_chisq = NA_real_,
+      df = NA_real_,
+      p_value = NA_real_,
+      status = status,
+      detail = detail
+    )
+  }
+
+  if (n == 0L ||
+      dplyr::n_distinct(dat[[predictor]]) < 2L ||
+      dplyr::n_distinct(dat$pathogen) < 2L) {
+
+    return(list(
+      model = NULL,
+      result = empty_result("INSUFFICIENT_VARIATION")
+    ))
+  }
+
+  # Identical observations for baseline and extended models
+  base_formula <- pathogen ~ log10_rel +
+    (1 | SampleID) + (1 | taxon_unit)
+
+  extended_formula <- stats::as.formula(
+    paste(
+      "pathogen ~ log10_rel +",
+      predictor,
+      "+ (1 | SampleID) + (1 | taxon_unit)"
+    )
+  )
+
+  fit_safe <- function(formula) {
+    tryCatch(
+      lme4::glmer(
+        formula,
+        data = dat,
+        family = stats::binomial(),
+        control = ctrl8
+      ),
+      error = function(e) e
+    )
+  }
+
+  base <- fit_safe(base_formula)
+  extended <- fit_safe(extended_formula)
+
+  if (inherits(base, "error") ||
+      inherits(extended, "error")) {
+
+    details <- c(
+      if (inherits(base, "error"))
+        paste("Baseline:", conditionMessage(base)),
+      if (inherits(extended, "error"))
+        paste("Extended:", conditionMessage(extended))
+    )
+
+    return(list(
+      model = NULL,
+      result = empty_result(
+        "FIT_ERROR",
+        paste(details, collapse = " | ")
+      )
+    ))
+  }
+
+  model_issue <- function(fit) {
+    messages <- fit@optinfo$conv$lme4$messages
+
+    singular <- lme4::isSingular(fit)
+
+    nonconverged <- length(messages) > 0L ||
+      !is.null(fit@optinfo$conv$opt) &&
+      !identical(fit@optinfo$conv$opt, 0L) &&
+      !identical(fit@optinfo$conv$opt, 0)
+
+    list(
+      singular = singular,
+      nonconverged = nonconverged,
+      messages = paste(messages, collapse = " | ")
+    )
+  }
+
+  diag_base <- model_issue(base)
+  diag_extended <- model_issue(extended)
+
+  if (diag_base$singular ||
+      diag_extended$singular ||
+      diag_base$nonconverged ||
+      diag_extended$nonconverged) {
+
+    return(list(
+      model = extended,
+      baseline = base,
+      result = empty_result(
+        "CHECK_MODEL_DIAGNOSTICS",
+        paste(
+          "Base singular:", diag_base$singular,
+          "| Extended singular:", diag_extended$singular,
+          "| Base convergence:", diag_base$messages,
+          "| Extended convergence:", diag_extended$messages
+        )
+      )
+    ))
+  }
+
+  comparison <- tryCatch(
+    stats::anova(base, extended, test = "Chisq"),
+    error = function(e) e
+  )
+
+  if (inherits(comparison, "error")) {
+    return(list(
+      model = extended,
+      baseline = base,
+      result = empty_result(
+        "LRT_ERROR",
+        conditionMessage(comparison)
+      )
+    ))
+  }
+
+  cmp <- as.data.frame(comparison)
+
+result <- tibble::tibble(
+  comparison = title,
+  predictor = predictor,
+  n = n,
+  n_specimens = n_specimens,
+  LR_chisq = as.numeric(cmp$Chisq[2]),
+  df = as.numeric(cmp$Df[2]),
+  p_value = as.numeric(cmp$`Pr(>Chisq)`[2]),
+  status = "MODEL_OK",
+  detail = NA_character_
+)
+
+  list(
+    model = extended,
+    baseline = base,
+    result = result
+  )
+}
+
+# Fit the three exploratory comparisons
+models8 <- list(
+  site = fit_comparison8(
+    q1_8, "site_model", "Anatomical site"
+  ),
+  category = fit_comparison8(
+    q1_8, "category_model", "Specimen material"
+  ),
+  prosthetic = fit_comparison8(
+    q1_8, "Prosthetic", "Prosthetic association"
+  )
+)
+
+# This must contain exactly three rows
+model_results8 <- dplyr::bind_rows(
+  lapply(models8, function(x) x$result)
+)
+
+stopifnot(nrow(model_results8) == 3L)
+
+print(model_results8, n = Inf, width = Inf)
+
+readr::write_tsv(
+  model_results8,
+  file.path(out8, "S8_context_model_omnibus_tests.tsv")
+)
+
+# Only report coefficients from diagnostically acceptable fits
+or8 <- dplyr::bind_rows(
+  lapply(names(models8), function(nm) {
+
+    obj <- models8[[nm]]
+
+    if (is.null(obj$model) ||
+        obj$result$status != "MODEL_OK") {
+      return(NULL)
+    }
+
+    broom.mixed::tidy(
+      obj$model,
+      effects = "fixed"
+    ) %>%
+      dplyr::transmute(
+        model = nm,
+        term,
+        OR = exp(estimate),
+        CI_low = exp(estimate - 1.96 * std.error),
+        CI_high = exp(estimate + 1.96 * std.error),
+        p_wald = p.value
+      )
+  })
+)
+
+print(or8, n = Inf)
+
+readr::write_tsv(
+  or8,
+  file.path(out8, "S8_context_model_odds_ratios.tsv")
+)
+
+
+
+# results: Among 385 linked, resolved expert Q1 evaluations from 120 specimens, specimen material showed a nominal association with expert pathogen-versus-contaminant classification after adjustment for relative abundance (likelihood-ratio χ² = 9.57, df = 4, p = 0.0483). Anatomical site (p = 0.550) and prosthetic association (p = 0.0755) did not show statistically significant associations.
+
+
+```
+### 8.4B Internal abundance-linkage quality control (not for manuscript)
+
+```{r s8-mixed-models-strict}
+
+# Recreate strict dataset from the updated q1_8.
+
+q1_8_strict_model <- q1_8 %>%
+  dplyr::filter(
+    abundance_match_method == "exact_taxonomy_suffix"
+  ) %>%
+  droplevels()
+
+stopifnot(
+  nrow(q1_8_strict_model) == 379L,
+  !anyDuplicated(q1_8_strict_model$ExpertRow),
+  all(c("site_model", "category_model", "Prosthetic") %in%
+        names(q1_8_strict_model))
+)
+
+# Reuse the identical model specification and diagnostics
+models8_strict <- list(
+  site = fit_comparison8(
+    q1_8_strict_model,
+    "site_model",
+    "Anatomical site"
+  ),
+  category = fit_comparison8(
+    q1_8_strict_model,
+    "category_model",
+    "Specimen material"
+  ),
+  prosthetic = fit_comparison8(
+    q1_8_strict_model,
+    "Prosthetic",
+    "Prosthetic association"
+  )
+)
+
+# Compare full linkage and strict linkage
+results8_strict <- dplyr::bind_rows(
+  lapply(models8_strict, function(x) x$result)
+) %>%
+  dplyr::mutate(analysis = "Strict taxonomy")
+
+results8_full <- model_results8 %>%
+  dplyr::mutate(analysis = "All defensible links")
+
+comparison8 <- dplyr::bind_rows(
+  results8_full,
+  results8_strict
+) %>%
+  dplyr::select(
+    analysis,
+    comparison,
+    n,
+    n_specimens,
+    LR_chisq,
+    df,
+    p_value,
+    status,
+    detail
+  )
+
+stopifnot(
+  nrow(results8_strict) == 3L,
+  nrow(comparison8) == 6L
+)
+
+print(comparison8, n = Inf, width = Inf)
+
+readr::write_tsv(
+  comparison8,
+  file.path(
+    out8,
+    "S8_context_models_full_vs_strict.tsv"
+  )
+)
+
+# Extract ORs only from strict models passing diagnostics
+strict_or8 <- dplyr::bind_rows(
+  lapply(names(models8_strict), function(nm) {
+
+    obj <- models8_strict[[nm]]
+
+    if (is.null(obj$model) ||
+        obj$result$status != "MODEL_OK") {
+      return(NULL)
+    }
+
+    broom.mixed::tidy(
+      obj$model,
+      effects = "fixed"
+    ) %>%
+      dplyr::transmute(
+        model = nm,
+        term,
+        OR = exp(estimate),
+        CI_low = exp(estimate - 1.96 * std.error),
+        CI_high = exp(estimate + 1.96 * std.error),
+        p_wald = p.value
+      )
+  })
+)
+
+print(strict_or8, n = Inf)
+
+readr::write_tsv(
+  strict_or8,
+  file.path(
+    out8,
+    "S8_context_models_strict_odds_ratios.tsv"
+  )
+)
+```
+
+
+## 8.5 Device-associated specimens: curated-only descriptive evaluation
+
+`Prosthetic` is a clinical contextual flag, not synonymous with a confirmed prosthetic-joint infection. Compare distributions by `Yes`/`No` without treating absence of ePCR positivity as proof of no infection.
+
+# whether expert Q1 classifications differ between specimens associated with prosthetic material and those without prosthetic association.
+
+```{r s8-device}
+device8 <- clinical8 %>%
+  dplyr::left_join(
+    q1_8 %>% dplyr::group_by(SampleID) %>%
+      dplyr::summarise(n_resolved = dplyr::n(),
+                       n_pathogens = sum(pathogen),
+                       n_contaminants = sum(1L-pathogen), .groups = "drop"),
+    by = "SampleID", relationship = "one-to-one"
+  ) %>%
+  dplyr::mutate(
+    evaluated_q1 = !is.na(n_resolved),
+    any_adjudicated_pathogen = dplyr::if_else(evaluated_q1, n_pathogens > 0, NA),
+    multiple_adjudicated_pathogens = dplyr::if_else(evaluated_q1, n_pathogens >= 2, NA)
+  )
+print(device8 %>% dplyr::count(Prosthetic, group_code), n = Inf)
+
+# Validate the curated population and Q1 linkage
+stopifnot(
+  nrow(device8) == 136L,
+  !anyDuplicated(device8$SampleID),
+  sum(device8$evaluated_q1) == 120L,
+  all(device8$Prosthetic %in% c("Yes", "No"))
+)
+
+# Check the distinction between specimens with and without
+# a linked, resolved Q1 evaluation
+device_q1_coverage8 <- device8 %>%
+  dplyr::count(
+    Prosthetic,
+    evaluated_q1,
+    name = "n_specimens"
+  )
+
+print(device_q1_coverage8, n = Inf)
+
+
+s8_device_summary <- device8 %>% dplyr::group_by(Prosthetic) %>%
+  dplyr::summarise(n_specimens = dplyr::n(),
+                   n_ePCR_negative = sum(group_code == "ePCR_neg"),
+                   n_with_reads = sum(retained_reads),
+                   n_with_resolved_Q1 = sum(evaluated_q1),
+                   n_with_adjudicated_pathogen = sum(any_adjudicated_pathogen, na.rm = TRUE),
+                   n_with_multiple_adjudicated_pathogens = sum(multiple_adjudicated_pathogens, na.rm = TRUE),
+                   .groups = "drop")
+write_tsv(s8_device_summary, file.path(out8, "S8_device_association_summary.tsv"))
+write_tsv(device8 %>% dplyr::select(SampleID, group_code, Sample_site, Sample_category,
+                                    Prosthetic, depth_16S, evaluated_q1,
+                                    n_resolved, n_pathogens, n_contaminants,
+                                    any_adjudicated_pathogen),
+          file.path(out8, "S8_device_per_specimen.tsv"))
+print(s8_device_summary)
+
+
+# Publication table — Prosthetic-associated specimens
+device_publication8 <- device8 %>%
+  dplyr::group_by(Prosthetic) %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n(),
+
+    n_with_reads = sum(retained_reads),
+
+    n_with_resolved_Q1 = sum(evaluated_q1),
+
+    n_with_pathogen = sum(
+      any_adjudicated_pathogen,
+      na.rm = TRUE
+    ),
+
+    n_with_multiple_pathogens = sum(
+      multiple_adjudicated_pathogens,
+      na.rm = TRUE
+    ),
+
+    median_reads = stats::median(depth_16S),
+
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+    pct_with_resolved_Q1 =
+      100 * n_with_resolved_Q1 / n_specimens,
+
+    pct_with_pathogen =
+      dplyr::if_else(
+        n_with_resolved_Q1 > 0,
+        100 * n_with_pathogen / n_with_resolved_Q1,
+        NA_real_
+      ),
+
+    pct_with_multiple_pathogens =
+      dplyr::if_else(
+        n_with_resolved_Q1 > 0,
+        100 * n_with_multiple_pathogens / n_with_resolved_Q1,
+        NA_real_
+      )
+  )
+
+print(device_publication8, n = Inf, width = Inf)
+
+readr::write_tsv(
+  device_publication8,
+  file.path(out8, "S8_device_publication_summary.tsv")
+)
+
+# Specimen category by prosthetic association
+device_material8 <- clinical8 %>%
+  dplyr::count(
+    Sample_category,
+    Prosthetic,
+    name = "n_specimens"
+  )
+
+print(device_material8, n = Inf)
+
+# Q1 evaluations by specimen category and prosthetic status
+device_q1_material8 <- q1_8 %>%
+  dplyr::group_by(
+    Sample_category,
+    Prosthetic
+  ) %>%
+  dplyr::summarise(
+    n_evaluations = dplyr::n(),
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_pathogen = sum(pathogen),
+    n_contaminant = sum(1L - pathogen),
+    pct_pathogen = 100 * mean(pathogen),
+    .groups = "drop"
+  )
+
+print(device_q1_material8, n = Inf)
+
+readr::write_tsv(
+  device_material8,
+  file.path(out8, "S8_device_by_material_specimens.tsv")
+)
+
+readr::write_tsv(
+  device_q1_material8,
+  file.path(out8, "S8_device_by_material_Q1.tsv")
+)
+```
+
+## 8.6 Exploratory supervised Q1 classifier — internally validated, patient-grouped
+
+**Important:** This model predicts the existing experts' **Q1 verdict for a taxon detection**, not infection status. Only use predictors available for **all future target specimens** in the first model: relative abundance and the original taxonomic genus. The four curated context columns must not be silently filled for the other 133 specimens. Validate against Q1 first, then later add clinical context as a separate model when available. All occurrences from one patient remain together in validation folds. The regularization parameter is tuned inside each training fold. Predictions on unevaluated specimens are unvalidated exploratory rankings, not clinical diagnoses.
+
+```{r s8-supervised}
+
+# Confirm patient identifiers are available
+stopifnot("patient_key" %in% names(q1_8))
+
+patient_check8 <- q1_8 %>%
+  dplyr::mutate(
+    patient_id = trimws(as.character(patient_key)),
+    missing_patient = is.na(patient_id) | patient_id == ""
+  ) %>%
+  dplyr::summarise(
+    n_evaluations = dplyr::n(),
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_patients_identified =
+      dplyr::n_distinct(patient_id[!missing_patient]),
+    n_missing_patient_evaluations = sum(missing_patient),
+    n_specimens_missing_patient =
+      dplyr::n_distinct(SampleID[missing_patient])
+  )
+
+print(patient_check8)
+
+# Required: patient identifiers may not be present in tx_exp; restore from meta8.
+q1_ml <- q1_8 %>%
+  dplyr::mutate(
+    # patient_key is supplied by the established Section 6 expert-linkage bridge.
+    Patient = as.character(patient_key),
+    Patient = dplyr::if_else(is.na(Patient) | trimws(Patient) == "",
+                              paste0("unlinked_", as.character(SampleID)), Patient),
+    genus_raw = if ("Genus" %in% names(.)) as.character(Genus)
+                else sub(" .*", "", as.character(Taxon_16S)),
+    genus_raw = dplyr::coalesce(genus_raw, "Unclassified")
+  )
+stopifnot(!anyNA(q1_ml$Patient), !anyDuplicated(q1_ml$ExpertRow))
+# Remove database suffix decorations for genus, if upstream function is present.
+if (exists("strip_db_suffix") && "Genus" %in% names(q1_ml)) {
+  q1_ml$genus_raw <- strip_db_suffix(q1_ml$Genus)
+}
+q1_ml$genus_raw[is.na(q1_ml$genus_raw) | !nzchar(q1_ml$genus_raw)] <- "Unclassified"
+
+# This function learns the taxonomy vocabulary from TRAINING ONLY and
+# uses the same vocabulary for held-out and future specimens.
+ml_prepare8 <- function(train, test = NULL, min_occ = 5L) {
+  kept <- train %>% dplyr::count(genus_raw) %>% dplyr::filter(n >= min_occ) %>% dplyr::pull(genus_raw)
+  levels8 <- c(sort(unique(kept)), "Other_genus")
+  encode <- function(x) {
+    x <- x %>% dplyr::mutate(
+      genus_model = factor(ifelse(genus_raw %in% kept, genus_raw, "Other_genus"), levels = levels8)
+    )
+    Matrix::sparse.model.matrix(~ log10_rel + genus_model - 1, data = x)
+  }
+  list(x_train = encode(train), x_test = if (is.null(test)) NULL else encode(test),
+       kept_genus = kept, model_levels = levels8)
+}
+
+# Assign whole patients to folds (never split one patient's detections).
+assign_group_folds8 <- function(patient, k = 5L, seed = 20261111L) {
+  set.seed(seed)
+  groups <- unique(as.character(patient))
+  k <- min(k, length(groups))
+  if (k < 2L) stop("Not enough independent patients for CV")
+  f <- stats::setNames(rep(seq_len(k), length.out = length(groups)), sample(groups))
+  unname(f[as.character(patient)])
+}
+
+# Nested/grouped cross-validation: each outer fold is never used for selecting lambda.
+outer_id8 <- assign_group_folds8(q1_ml$Patient, k = 5)
+stopifnot(all(vapply(split(seq_along(outer_id8), q1_ml$Patient),
+                     function(ix) length(unique(outer_id8[ix])) == 1L, logical(1))))
+
+predict_fold8 <- function(fold) {
+  tr <- q1_ml[outer_id8 != fold, , drop = FALSE]
+  te <- q1_ml[outer_id8 == fold, , drop = FALSE]
+  if (length(unique(tr$pathogen)) < 2L) stop("Training fold has one outcome: revise patient folds")
+  enc <- ml_prepare8(tr, te)
+  inner_id <- assign_group_folds8(tr$Patient, k = 5L, seed = 1000L + fold)
+  if (any(vapply(split(tr$pathogen, inner_id), function(y) length(unique(y)) < 2L, logical(1)))) {
+    warning("Some inner folds contain a single verdict class; inspect fold balance")
+  }
+  model <- glmnet::cv.glmnet(
+    x = enc$x_train, y = tr$pathogen, family = "binomial", alpha = 0.5,
+    foldid = inner_id, type.measure = "deviance", standardize = TRUE
+  )
+  tibble::tibble(
+    ExpertRow = te$ExpertRow, SampleID = as.character(te$SampleID),
+    Patient = te$Patient, truth = te$pathogen,
+    prob_pathogen = as.numeric(predict(model, newx = enc$x_test,
+                                      s = "lambda.min", type = "response")),
+    fold = fold
+  )
+}
+cv_pred8 <- dplyr::bind_rows(lapply(sort(unique(outer_id8)), predict_fold8))
+stopifnot(nrow(cv_pred8) == nrow(q1_ml), !anyDuplicated(cv_pred8$ExpertRow))
+
+# Report pooled out-of-fold classification metrics at a prespecified 0.5 cutoff.
+# Precision/PPV depends on prevalence of Q1 Pathogen calls in this selected cohort.
+eval_ml8 <- function(d, threshold = 0.5) {
+  yhat <- as.integer(d$prob_pathogen >= threshold)
+  tp <- sum(yhat == 1 & d$truth == 1)
+  fn <- sum(yhat == 0 & d$truth == 1)
+  tn <- sum(yhat == 0 & d$truth == 0)
+  fp <- sum(yhat == 1 & d$truth == 0)
+  tibble::tibble(
+    n = nrow(d), TP = tp, FN = fn, TN = tn, FP = fp,
+    sensitivity = if (tp + fn) tp/(tp+fn) else NA_real_,
+    specificity = if (tn + fp) tn/(tn+fp) else NA_real_,
+    PPV = if (tp + fp) tp/(tp+fp) else NA_real_,
+    NPV = if (tn + fn) tn/(tn+fn) else NA_real_,
+    Brier_score = mean((d$prob_pathogen - d$truth)^2)
+  )
+}
+cv_metrics8 <- eval_ml8(cv_pred8)
+print(cv_metrics8)
+write_tsv(cv_pred8, file.path(out8, "S8_supervised_patient_grouped_oof_predictions.tsv"))
+write_tsv(cv_metrics8, file.path(out8, "S8_supervised_patient_grouped_metrics.tsv"))
+
+# ============================================================
+# Out-of-fold baselines: no held-out outcome information
+# ============================================================
+
+cv_pred8 <- cv_pred8 %>%
+  dplyr::mutate(
+    prob_prevalence_baseline = vapply(
+      fold,
+      function(f) {
+        mean(q1_ml$pathogen[outer_id8 != f])
+      },
+      numeric(1)
+    )
+  )
+
+# Always-Pathogen comparator at a 0.5 classification cutoff
+baseline8 <- tibble::tibble(
+  model = c(
+    "Genus + abundance",
+    "Training-fold prevalence",
+    "Always Pathogen"
+  ),
+  accuracy = c(
+    (cv_metrics8$TP + cv_metrics8$TN) / cv_metrics8$n,
+    mean(
+      as.integer(cv_pred8$prob_prevalence_baseline >= 0.5) ==
+        cv_pred8$truth
+    ),
+    mean(cv_pred8$truth == 1)
+  ),
+  Brier_score = c(
+    cv_metrics8$Brier_score,
+    mean(
+      (cv_pred8$prob_prevalence_baseline - cv_pred8$truth)^2
+    ),
+    mean((1 - cv_pred8$truth)^2)
+  )
+)
+
+print(baseline8)
+
+readr::write_tsv(
+  baseline8,
+  file.path(out8, "S8_supervised_baseline_comparison.tsv")
+)
+
+# Save predictions with fold-specific baseline probabilities
+readr::write_tsv(
+  cv_pred8,
+  file.path(out8, "S8_supervised_patient_grouped_oof_predictions.tsv")
+)
+# Fit an exploratory model on ALL curated Q1 data for eventual review-only scoring.
+enc_all8 <- ml_prepare8(q1_ml)
+inner_all8 <- assign_group_folds8(q1_ml$Patient, k = 5L, seed = 20261112L)
+final_ml8 <- glmnet::cv.glmnet(enc_all8$x_train, q1_ml$pathogen, family = "binomial",
+                               alpha = 0.5, foldid = inner_all8,
+                               type.measure = "deviance", standardize = TRUE)
+model_bundle8 <- list(model = final_ml8, kept_genus = enc_all8$kept_genus,
+                      model_levels = enc_all8$model_levels,
+                      outcome = "Expert Q1 Pathogen versus Contaminant (exploratory)",
+                      predictors = c("log10_rel", "genus"))
+saveRDS(model_bundle8, file.path(out8, "S8_Q1_classifier_exploratory.rds"))
+```
+
+## 8.7 Exploratory prediction of expert Q1 verdicts in unreviewed specimens
+
+We missed 60 samples from expert evaluation! so my goal is to use their evaluations to help classify bacterial detections in specimens that she did not review.
+
+There is one important distinction: we can generate predicted Pathogen/Contaminant classifications, but we cannot yet establish that those classifications are clinically correct.
+
+
+```{r s8-unreviewed-candidates, eval=TRUE}
+
+stopifnot(
+  exists("detections"),
+  exists("q1_ml"),
+  exists("model_bundle8"),
+  exists("ml_prepare8"),
+  exists("clinical_annotated8")
+)
+
+
+# 1. Identify the 71 retained-read specimens without review
+unreviewed_ids8 <- clinical_annotated8 %>%
+  dplyr::filter(annotation_source == "Additional") %>%
+  dplyr::pull(SampleID) %>%
+  as.character()
+
+stopifnot(
+  length(unreviewed_ids8) == 71L,
+  !anyDuplicated(unreviewed_ids8),
+  !any(unreviewed_ids8 %in% as.character(meta8$SampleID))
+)
+
+
+# 2. Extract original 16S taxon detections
+needed_detection_cols8 <- c(
+  "SampleID", "Genus", "Species", "reads", "rel_ab_pct"
+)
+
+stopifnot(
+  all(needed_detection_cols8 %in% names(detections))
+)
+
+cand8 <- detections %>%
+  dplyr::mutate(
+    SampleID = as.character(SampleID),
+    Genus = as.character(Genus),
+    Species = as.character(Species),
+    reads = as.numeric(reads),
+    rel_ab_pct = as.numeric(rel_ab_pct)
+  ) %>%
+  dplyr::filter(
+    SampleID %in% unreviewed_ids8,
+    is.finite(reads),
+    reads > 0,
+    is.finite(rel_ab_pct),
+    rel_ab_pct >= 0,
+    rel_ab_pct <= 100
+  ) %>%
+  dplyr::mutate(
+    detection_id = dplyr::row_number(),
+    log10_rel = log10(rel_ab_pct + pseudo_rel8),
+    genus_raw = dplyr::coalesce(Genus, "Unclassified")
+  )
+
+# Apply the same genus-name normalization used in training.
+if (exists("strip_db_suffix")) {
+  cand8$genus_raw <- strip_db_suffix(cand8$genus_raw)
+}
+
+cand8$genus_raw[
+  is.na(cand8$genus_raw) |
+    !nzchar(trimws(cand8$genus_raw))
+] <- "Unclassified"
+
+stopifnot(
+  nrow(cand8) > 0L,
+  !anyNA(cand8$log10_rel)
+)
+
+# Do not silently merge repeated genus/species rows.
+duplicate_detection8 <- cand8 %>%
+  dplyr::count(SampleID, Genus, Species, name = "n_rows") %>%
+  dplyr::filter(n_rows > 1)
+
+print(duplicate_detection8, n = Inf)
+
+# 3. Check the scoring population
+scoring_coverage8 <- tibble::tibble(
+  n_eligible_specimens = length(unreviewed_ids8),
+  n_specimens_with_detections = dplyr::n_distinct(cand8$SampleID),
+  n_specimens_without_detections =
+    length(setdiff(unreviewed_ids8, unique(cand8$SampleID))),
+  n_detection_rows = nrow(cand8)
+)
+
+print(scoring_coverage8)
+
+if (scoring_coverage8$n_specimens_without_detections > 0) {
+  print(
+    setdiff(unreviewed_ids8, unique(cand8$SampleID))
+  )
+}
+
+# 4. Encode using the original training design
+enc_cand8 <- ml_prepare8(
+  train = q1_ml,
+  test = cand8
+)
+
+X_cand8 <- enc_cand8$x_test
+
+needed_cols8 <- rownames(
+  model_bundle8$model$glmnet.fit$beta
+)
+
+stopifnot(
+  identical(colnames(X_cand8), needed_cols8),
+  nrow(X_cand8) == nrow(cand8)
+)
+
+# 5. Generate model probabilities
+cand8$predicted_Q1_pathogen_probability <- as.numeric(
+  stats::predict(
+    model_bundle8$model,
+    newx = X_cand8,
+    s = "lambda.min",
+    type = "response"
+  )
+)
+
+stopifnot(
+  all(is.finite(cand8$predicted_Q1_pathogen_probability)),
+  all(dplyr::between(
+    cand8$predicted_Q1_pathogen_probability, 0, 1
+  ))
+)
+
+# Exploratory classification at the same 0.5 cutoff
+cand8 <- cand8 %>%
+  dplyr::mutate(
+    predicted_Q1_class = dplyr::if_else(
+      predicted_Q1_pathogen_probability >= 0.5,
+      "Predicted Pathogen",
+      "Predicted Contaminant"
+    ),
+    review_status = "Unreviewed — model prediction only"
+  ) %>%
+  dplyr::arrange(
+    SampleID,
+    dplyr::desc(predicted_Q1_pathogen_probability)
+  )
+
+# 6. Produce specimen-level summary
+cand_summary8 <- cand8 %>%
+  dplyr::group_by(SampleID) %>%
+  dplyr::summarise(
+    n_detections = dplyr::n(),
+    n_predicted_pathogen =
+      sum(predicted_Q1_class == "Predicted Pathogen"),
+    n_predicted_contaminant =
+      sum(predicted_Q1_class == "Predicted Contaminant"),
+    max_pathogen_probability =
+      max(predicted_Q1_pathogen_probability),
+    .groups = "drop"
+  ) %>%
+  dplyr::left_join(
+    clinical_annotated8 %>%
+      dplyr::select(
+        SampleID,
+        group_code,
+        Sample_category,
+        Sample_site,
+        depth_16S
+      ),
+    by = "SampleID",
+    relationship = "many-to-one"
+  )
+
+print(cand_summary8, n = Inf)
+
+print(
+  cand8 %>%
+    dplyr::count(predicted_Q1_class),
+  n = Inf
+)
+
+
+# 7. Save predictions and audit tables
+readr::write_tsv(
+  cand8,
+  file.path(
+    out8,
+    "S8_unreviewed_taxon_Q1_predictions.tsv"
+  )
+)
+
+readr::write_tsv(
+  cand_summary8,
+  file.path(
+    out8,
+    "S8_unreviewed_specimen_prediction_summary.tsv"
+  )
+)
+
+readr::write_tsv(
+  scoring_coverage8,
+  file.path(
+    out8,
+    "S8_unreviewed_prediction_coverage.tsv"
+  )
+)
+
+readr::write_tsv(
+  duplicate_detection8,
+  file.path(
+    out8,
+    "S8_unreviewed_duplicate_detection_audit.tsv"
+  )
+)
+
+```
+### 8.7B Prediction applicability and sequencing-depth audit
+
+```{r s8-unreviewed-applicability}
+
+# Check which genera were represented individually during training.
+cand8_audit <- cand8 %>%
+  dplyr::mutate(
+    genus_seen_in_training =
+      genus_raw %in% unique(q1_ml$genus_raw),
+
+    genus_modelled_individually =
+      genus_raw %in% model_bundle8$kept_genus,
+
+    genus_encoding = dplyr::if_else(
+      genus_modelled_individually,
+      "Individual genus",
+      "Other_genus"
+    )
+  ) %>%
+  dplyr::left_join(
+    clinical_annotated8 %>%
+      dplyr::select(
+        SampleID,
+        depth_16S,
+        group_code,
+        Sample_site,
+        Sample_category
+      ),
+    by = "SampleID",
+    relationship = "many-to-one",
+    suffix = c("", "_metadata")
+  ) %>%
+  dplyr::mutate(
+    depth_group = dplyr::case_when(
+      depth_16S < 10 ~ "<10 reads",
+      depth_16S < 100 ~ "10–99 reads",
+      depth_16S < 1000 ~ "100–999 reads",
+      TRUE ~ "≥1000 reads"
+    )
+  )
+
+# Overview of genus applicability
+genus_applicability8 <- cand8_audit %>%
+  dplyr::count(
+    genus_seen_in_training,
+    genus_modelled_individually,
+    predicted_Q1_class,
+    name = "n_detections"
+  )
+
+print(genus_applicability8, n = Inf)
+
+# Predictions by sequencing depth
+depth_predictions8 <- cand8_audit %>%
+  dplyr::group_by(depth_group) %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_detections = dplyr::n(),
+    n_predicted_pathogen =
+      sum(predicted_Q1_class == "Predicted Pathogen"),
+    n_predicted_contaminant =
+      sum(predicted_Q1_class == "Predicted Contaminant"),
+    n_other_genus = sum(!genus_modelled_individually),
+    .groups = "drop"
+  )
+
+print(depth_predictions8, n = Inf)
+
+# Review the highest and lowest predicted probabilities
+prediction_extremes8 <- cand8_audit %>%
+  dplyr::arrange(
+    dplyr::desc(predicted_Q1_pathogen_probability)
+  ) %>%
+  dplyr::select(
+    SampleID,
+    Genus,
+    Species,
+    reads,
+    rel_ab_pct,
+    depth_16S,
+    genus_encoding,
+    predicted_Q1_pathogen_probability,
+    predicted_Q1_class
+  )
+
+print(
+  dplyr::slice_head(prediction_extremes8, n = 20),
+  n = Inf
+)
+
+print(
+  dplyr::slice_tail(prediction_extremes8, n = 20),
+  n = Inf
+)
+
+readr::write_tsv(
+  cand8_audit,
+  file.path(out8, "S8_unreviewed_predictions_applicability.tsv")
+)
+
+readr::write_tsv(
+  genus_applicability8,
+  file.path(out8, "S8_unreviewed_genus_applicability.tsv")
+)
+
+readr::write_tsv(
+  depth_predictions8,
+  file.path(out8, "S8_unreviewed_predictions_by_depth.tsv")
+)
+
+```
+
+# 8.7C Model coefficient and genus-dependence audit
+check whether relative abundance contributes to the fitted model
+```{r s8-model-dependence-audit}
+
+# Inspect the coefficients of the final classifier
+coef8 <- as.matrix(
+  stats::coef(model_bundle8$model, s = "lambda.min")
+)
+
+coef_table8 <- tibble::tibble(
+  feature = rownames(coef8),
+  coefficient = as.numeric(coef8[, 1])
+) %>%
+  dplyr::arrange(dplyr::desc(abs(coefficient)))
+
+print(coef_table8, n = Inf)
+
+# Specifically examine the contribution of relative abundance
+abundance_coefficient8 <- coef_table8 %>%
+  dplyr::filter(feature == "log10_rel")
+
+print(abundance_coefficient8)
+
+stopifnot(nrow(abundance_coefficient8) == 1L)
+
+# Confirm whether predicted probabilities vary within each genus
+probability_by_genus8 <- cand8_audit %>%
+  dplyr::group_by(genus_raw, genus_encoding) %>%
+  dplyr::summarise(
+    n_detections = dplyr::n(),
+    min_abundance_pct = min(rel_ab_pct),
+    max_abundance_pct = max(rel_ab_pct),
+    min_probability = min(predicted_Q1_pathogen_probability),
+    max_probability = max(predicted_Q1_pathogen_probability),
+    probability_range = max_probability - min_probability,
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(
+    dplyr::desc(n_detections)
+  )
+
+print(probability_by_genus8, n = Inf)
+
+# Compare fitted genus categories with expert training verdicts
+training_genus_summary8 <- q1_ml %>%
+  dplyr::mutate(
+    genus_encoding = dplyr::if_else(
+      genus_raw %in% model_bundle8$kept_genus,
+      genus_raw,
+      "Other_genus"
+    )
+  ) %>%
+  dplyr::group_by(genus_encoding) %>%
+  dplyr::summarise(
+    n_evaluations = dplyr::n(),
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_pathogen = sum(pathogen),
+    n_contaminant = sum(1L - pathogen),
+    pct_pathogen = 100 * mean(pathogen),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(
+    dplyr::desc(n_evaluations)
+  )
+
+print(training_genus_summary8, n = Inf)
+
+# Save reproducibility tables
+readr::write_tsv(
+  coef_table8,
+  file.path(out8, "S8_classifier_coefficients.tsv")
+)
+
+readr::write_tsv(
+  probability_by_genus8,
+  file.path(out8, "S8_prediction_probability_by_genus.tsv")
+)
+
+readr::write_tsv(
+  training_genus_summary8,
+  file.path(out8, "S8_training_verdicts_by_genus.tsv")
+)
+
+```
+
+### 8.7D Incremental predictive value of relative abundance
+
+```{r s8-genus-versus-abundance}
+
+stopifnot(
+  exists("q1_ml"),
+  exists("outer_id8"),
+  exists("assign_group_folds8"),
+  exists("ml_prepare8")
+)
+
+compare_genus_abundance8 <- function(fold) {
+
+  train <- q1_ml[outer_id8 != fold, , drop = FALSE]
+  test <- q1_ml[outer_id8 == fold, , drop = FALSE]
+
+  enc <- ml_prepare8(train, test)
+
+  # Training-only genus encoding, identical across models
+  genus_cols <- grep(
+    "^genus_model",
+    colnames(enc$x_train),
+    value = TRUE
+  )
+
+  stopifnot(length(genus_cols) > 0L)
+
+  x_train_genus <- enc$x_train[, genus_cols, drop = FALSE]
+  x_test_genus <- enc$x_test[, genus_cols, drop = FALSE]
+
+  x_train_both <- enc$x_train
+  x_test_both <- enc$x_test
+
+  # Same patient-grouped inner folds for both models
+  inner_fold <- assign_group_folds8(
+    train$Patient,
+    k = 5L,
+    seed = 1000L + fold
+  )
+
+  fit_predict <- function(x_train, x_test) {
+
+    fit <- glmnet::cv.glmnet(
+      x = x_train,
+      y = train$pathogen,
+      family = "binomial",
+      alpha = 0.5,
+      foldid = inner_fold,
+      type.measure = "deviance",
+      standardize = TRUE
+    )
+
+    as.numeric(stats::predict(
+      fit,
+      newx = x_test,
+      s = "lambda.min",
+      type = "response"
+    ))
+  }
+
+  tibble::tibble(
+    ExpertRow = test$ExpertRow,
+    SampleID = as.character(test$SampleID),
+    Patient = test$Patient,
+    truth = test$pathogen,
+    fold = fold,
+    genus_only = fit_predict(
+      x_train_genus, x_test_genus
+    ),
+    genus_abundance = fit_predict(
+      x_train_both, x_test_both
+    )
+  )
+}
+
+genus_compare_pred8 <- dplyr::bind_rows(
+  lapply(
+    sort(unique(outer_id8)),
+    compare_genus_abundance8
+  )
+)
+
+stopifnot(
+  nrow(genus_compare_pred8) == 385L,
+  !anyDuplicated(genus_compare_pred8$ExpertRow)
+)
+
+# Evaluate both models on exactly the same held-out evaluations
+genus_compare_metrics8 <- dplyr::bind_rows(
+  lapply(
+    c("genus_only", "genus_abundance"),
+    function(model_name) {
+
+      p <- genus_compare_pred8[[model_name]]
+      y <- genus_compare_pred8$truth
+
+      tibble::tibble(
+        model = model_name,
+        n = length(y),
+        accuracy = mean(as.integer(p >= 0.5) == y),
+        sensitivity = mean(p[y == 1] >= 0.5),
+        specificity = mean(p[y == 0] < 0.5),
+        Brier = mean((p - y)^2),
+        LogLoss = -mean(
+          y * log(pmax(p, 1e-8)) +
+          (1 - y) * log1p(-pmin(p, 1 - 1e-8))
+        )
+      )
+    }
+  )
+)
+
+print(genus_compare_metrics8, n = Inf)
+
+readr::write_tsv(
+  genus_compare_metrics8,
+  file.path(out8, "S8_genus_vs_genus_abundance_metrics.tsv")
+)
+
+readr::write_tsv(
+  genus_compare_pred8,
+  file.path(out8, "S8_genus_vs_genus_abundance_predictions.tsv")
+)
+
+```
+
+### 8.7E Genus and abundance with differential penalization
+
+```{r s8-abundance-unpenalized}
+
+# Retain the same 385 Q1 evaluations and patient-held-out folds.
+# Genus coefficients are regularized; abundance is not penalized.
+
+fit_abundance_unpenalized8 <- function(fold) {
+
+  tr <- q1_ml[outer_id8 != fold, , drop = FALSE]
+  te <- q1_ml[outer_id8 == fold, , drop = FALSE]
+
+  enc <- ml_prepare8(tr, te)
+
+  # Apply a penalty only to genus coefficients
+  penalty8 <- rep(1, ncol(enc$x_train))
+  penalty8[colnames(enc$x_train) == "log10_rel"] <- 0
+
+  stopifnot(
+    sum(penalty8 == 0) == 1L,
+    identical(colnames(enc$x_train), colnames(enc$x_test))
+  )
+
+  inner_id <- assign_group_folds8(
+    tr$Patient,
+    k = 5L,
+    seed = 1000L + fold
+  )
+
+  fitted <- glmnet::cv.glmnet(
+    x = enc$x_train,
+    y = tr$pathogen,
+    family = "binomial",
+    alpha = 0.5,
+    penalty.factor = penalty8,
+    foldid = inner_id,
+    type.measure = "deviance",
+    standardize = TRUE
+  )
+
+  tibble::tibble(
+    ExpertRow = te$ExpertRow,
+    SampleID = as.character(te$SampleID),
+    Patient = te$Patient,
+    truth = te$pathogen,
+    fold = fold,
+    prob_pathogen = as.numeric(
+      stats::predict(
+        fitted,
+        newx = enc$x_test,
+        s = "lambda.min",
+        type = "response"
+      )
+    ),
+    abundance_coefficient = as.numeric(
+      stats::coef(fitted, s = "lambda.min")["log10_rel", 1]
+    )
+  )
+}
+
+unpenalized_pred8 <- dplyr::bind_rows(
+  lapply(
+    sort(unique(outer_id8)),
+    fit_abundance_unpenalized8
+  )
+)
+
+stopifnot(
+  nrow(unpenalized_pred8) == 385L,
+  !anyDuplicated(unpenalized_pred8$ExpertRow)
+)
+
+unpenalized_metrics8 <- eval_ml8(unpenalized_pred8)
+
+print(unpenalized_metrics8)
+
+# Inspect abundance coefficients across outer folds
+abundance_fold8 <- unpenalized_pred8 %>%
+  dplyr::group_by(fold) %>%
+  dplyr::summarise(
+    abundance_coefficient = dplyr::first(abundance_coefficient),
+    .groups = "drop"
+  )
+
+print(abundance_fold8)
+
+# Compare probability performance on identical held-out evaluations
+comparison_abundance8 <- tibble::tibble(
+  model = c(
+    "Original genus + abundance",
+    "Genus + unpenalized abundance"
+  ),
+  Brier = c(
+    mean((cv_pred8$prob_pathogen - cv_pred8$truth)^2),
+    mean((unpenalized_pred8$prob_pathogen -
+            unpenalized_pred8$truth)^2)
+  ),
+  LogLoss = c(
+    -mean(
+      cv_pred8$truth * log(pmax(cv_pred8$prob_pathogen, 1e-8)) +
+      (1 - cv_pred8$truth) *
+        log1p(-pmin(cv_pred8$prob_pathogen, 1 - 1e-8))
+    ),
+    -mean(
+      unpenalized_pred8$truth *
+        log(pmax(unpenalized_pred8$prob_pathogen, 1e-8)) +
+      (1 - unpenalized_pred8$truth) *
+        log1p(-pmin(unpenalized_pred8$prob_pathogen, 1 - 1e-8))
+    )
+  )
+)
+
+print(comparison_abundance8)
+
+readr::write_tsv(
+  unpenalized_pred8,
+  file.path(out8, "S8_unpenalized_abundance_oof_predictions.tsv")
+)
+
+readr::write_tsv(
+  abundance_fold8,
+  file.path(out8, "S8_abundance_coefficients_by_fold.tsv")
+)
+
+readr::write_tsv(
+  comparison_abundance8,
+  file.path(out8, "S8_abundance_penalty_comparison.tsv")
+)
+
+```
+
+## 8.8 FROZEN primary context comparison: does site or material add information beyond taxonomy and abundance?
+
+**Pre-specified research question.** Among 16S taxon detections with a linked, resolved expert Q1 verdict in the **curated 136-specimen subset**, do anatomical site and specimen material improve out-of-patient prediction of the expert's *Pathogen versus Contaminant* classification after accounting for taxonomic genus and relative abundance?
+
+**Outcome**: expert Q1 consensus; **unit**: expert-evaluated taxon occurrence (not patient infection). **Primary metric**: change in out-of-fold Brier score relative to taxonomy + abundance (negative ΔBrier = improvement). **Secondary**: log loss and AUROC. **Primary comparison**: taxonomy + abundance versus taxonomy + abundance + site + material. Site-only and material-only additions are secondary decomposition analyses. This is predictive incremental information, **not** an etiologic effect, independent diagnostic validation, or evidence of added clinical utility. Q1 raters may have seen site/material when adjudicating, so improvement may partly reflect reproducing their judgement process.
+
+**Fair comparison**: all four models use **exactly the same taxon occurrences**, fixed patient-grouped outer folds, identical inner-fold assignments within each outer training set, identical penalization specification, and train-only feature engineering. The site comparison excludes unknown/unclassified anatomical sites from **all** four models, and material requires a recorded category. This defines a complete-context target set; report excluded Q1 detections and the number of contributing specimens and patients. The cohort has no independent external validation. 
+The context models are evaluated using expert-reviewed specimens with complete anatomical-site and specimen-material information. If clinical context improves predictive performance, a final context-aware model may be applied exploratorily to the 71 additional specimens with retained reads and available metadata, after verification of their clinical annotations. Predictions for these specimens will remain unvalidated against expert Q1 verdicts.
+
+**Taxonomy encoding**: genus from Section 8.6, collapsing rare genera to `Other_genus` based on each training fold alone. No frequency-based labels or feature selection are learned from test data. Material is the originally curated `Sample_category` with infrequent categories grouped as `Other_material` **within training only**. Site uses the explicitly documented grouped `site_model` already created in Section 8.4. Categories absent from training are coded to an `Other` category, never silently dropped. Each model includes an intercept and elastic-net penalty. Models are compared by **out-of-fold** predictions, not fitted coefficients; naive Wald/LRT p-values are inappropriate for penalized predictive comparisons.
+
+```{r s8-context-comparison}
+# Required from the preceding Section 8.6, created from curated data only.
+stopifnot(exists("q1_ml"), exists("outer_id8"),
+          all(c("ExpertRow", "SampleID", "Patient", "genus_raw", "log10_rel",
+                "pathogen", "site_model", "Sample_category") %in% names(q1_ml)))
+
+ctx8_all <- q1_ml %>%
+  dplyr::mutate(
+    site_context = as.character(site_model),
+    material_context = as.character(Sample_category),
+    Patient = as.character(Patient)
+  )
+ctx8_audit <- ctx8_all %>%
+  dplyr::mutate(
+    missing_site = is.na(site_context) | !nzchar(trimws(site_context)),
+    missing_material = is.na(material_context) | !nzchar(trimws(material_context)),
+    included_context = !(missing_site | missing_material)
+  )
+ctx8 <- ctx8_audit %>%
+  dplyr::filter(included_context) %>%
+  dplyr::mutate(
+    material_context = as.character(material_context),
+    site_context = as.character(site_context)
+  )
+stopifnot(nrow(ctx8) > 0L, !anyDuplicated(ctx8$ExpertRow),
+          all(ctx8$pathogen %in% c(0L, 1L)),
+          dplyr::n_distinct(ctx8$Patient) >= 5L)
+
+ctx8_population <- tibble::tibble(
+  population = c("Linked, resolved Q1 detections", "Missing anatomical site",
+                 "Missing specimen material", "Context-complete detections"),
+  n_taxon_evaluations = c(nrow(ctx8_all), sum(ctx8_audit$missing_site),
+                          sum(ctx8_audit$missing_material), nrow(ctx8)),
+  n_specimens = c(dplyr::n_distinct(ctx8_all$SampleID),
+                  dplyr::n_distinct(ctx8_audit$SampleID[ctx8_audit$missing_site]),
+                  dplyr::n_distinct(ctx8_audit$SampleID[ctx8_audit$missing_material]),
+                  dplyr::n_distinct(ctx8$SampleID)),
+  n_patients = c(dplyr::n_distinct(ctx8_all$Patient),
+                 dplyr::n_distinct(ctx8_audit$Patient[ctx8_audit$missing_site]),
+                 dplyr::n_distinct(ctx8_audit$Patient[ctx8_audit$missing_material]),
+                 dplyr::n_distinct(ctx8$Patient))
+)
+readr::write_tsv(ctx8_population, file.path(out8, "S8_context_comparison_population.tsv"))
+print(ctx8_population)
+print(ctx8 %>% dplyr::count(site_context, material_context, name = "n_detections"), n = Inf)
+
+# ============================================================
+# Audit context completeness and model population
+# ============================================================
+
+print(ctx8_population, n = Inf, width = Inf)
+
+ctx8_exclusions <- ctx8_audit %>%
+  dplyr::filter(!included_context) %>%
+  dplyr::select(
+    ExpertRow,
+    SampleID,
+    Patient,
+    site_context,
+    material_context,
+    missing_site,
+    missing_material
+  )
+
+print(ctx8_exclusions, n = Inf)
+
+# Examine outcome distributions across the retained context data
+ctx8_outcome_audit <- ctx8 %>%
+  dplyr::summarise(
+    n_evaluations = dplyr::n(),
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_patients = dplyr::n_distinct(Patient),
+    n_pathogen = sum(pathogen == 1),
+    n_contaminant = sum(pathogen == 0),
+    pct_pathogen = 100 * mean(pathogen == 1)
+  )
+
+print(ctx8_outcome_audit)
+
+readr::write_tsv(
+  ctx8_exclusions,
+  file.path(out8, "S8_context_excluded_evaluations.tsv")
+)
+
+
+# Patient-grouped outer folds are inherited from the abundance/taxonomy benchmark.
+# IMPORTANT: subsetting does not create new folds; all compared models share the same rows.
+ctx8$outer_fold <- outer_id8[match(ctx8$ExpertRow, q1_ml$ExpertRow)]
+stopifnot(!anyNA(ctx8$outer_fold),
+          all(vapply(split(ctx8$outer_fold, ctx8$Patient),
+                     function(z) length(unique(z)) == 1L, logical(1))))
+
+# Train-only vocabulary with explicitly reserved 'Other' for unknown held-out levels.
+ctx8_levels <- function(x, min_count, fallback) {
+  tab <- table(as.character(x))
+  keep <- names(tab)[tab >= min_count]
+  keep <- setdiff(keep, fallback)
+  c(sort(keep), fallback)
+}
+ctx8_matrix <- function(dat, vocab, model_name) {
+  g <- ifelse(dat$genus_raw %in% vocab$genus, dat$genus_raw, "Other_genus")
+  df <- data.frame(log10_rel = dat$log10_rel,
+                   genus = factor(g, levels = vocab$genus),
+                   stringsAsFactors = FALSE)
+  if (model_name %in% c("taxonomy_abundance_site", "taxonomy_abundance_site_material")) {
+    x <- ifelse(dat$site_context %in% vocab$site, dat$site_context, "Other_site")
+    df$site <- factor(x, levels = vocab$site)
+  }
+  if (model_name %in% c("taxonomy_abundance_material", "taxonomy_abundance_site_material")) {
+    x <- ifelse(dat$material_context %in% vocab$material, dat$material_context, "Other_material")
+    df$material <- factor(x, levels = vocab$material)
+  }
+  # Use a sparse full one-hot design with no intercept; glmnet supplies the intercept.
+  Matrix::sparse.model.matrix(~ . - 1, data = df)
+}
+ctx8_vocab <- function(train) {
+  list(genus = ctx8_levels(train$genus_raw, 5L, "Other_genus"),
+       site = ctx8_levels(train$site_context, 1L, "Other_site"),
+       material = ctx8_levels(train$material_context, 3L, "Other_material"))
+}
+ctx8_models <- c("taxonomy_abundance", "taxonomy_abundance_site",
+                 "taxonomy_abundance_material", "taxonomy_abundance_site_material")
+
+# By constructing train and test matrices from the same training vocabulary, unseen
+# labels are never an additional test-only column. Match columns defensively.
+ctx8_align <- function(test, training) {
+  missing <- setdiff(colnames(training), colnames(test))
+  if (length(missing)) {
+    zz <- Matrix::Matrix(0, nrow = nrow(test), ncol = length(missing), sparse = TRUE)
+    colnames(zz) <- missing
+    test <- cbind(test, zz)
+  }
+  extra <- setdiff(colnames(test), colnames(training))
+  if (length(extra)) stop("Test-only columns in context design matrix: ", paste(extra, collapse = ", "))
+  test[, colnames(training), drop = FALSE]
+}
+
+set.seed(20261115)
+ctx8_fold_results <- list()
+for (fold in sort(unique(ctx8$outer_fold))) {
+  training <- ctx8 %>% dplyr::filter(outer_fold != fold)
+  testing  <- ctx8 %>% dplyr::filter(outer_fold == fold)
+  if (!nrow(testing)) next
+  if (length(unique(training$pathogen)) != 2L) {
+    stop("Training data have one Q1 class in outer fold ", fold)
+  }
+  if (dplyr::n_distinct(training$Patient) < 3L) {
+    stop("Insufficient patients for inner CV in outer fold ", fold)
+  }
+  # SAME inner patient folds across all four candidate feature sets.
+  inner_fold <- assign_group_folds8(training$Patient, k = 5L, seed = 20261115L + fold)
+  if (length(unique(inner_fold)) < 3L) stop("Too few inner folds")
+  vocab <- ctx8_vocab(training)
+  for (model_name in ctx8_models) {
+    x_tr <- ctx8_matrix(training, vocab, model_name)
+    x_te <- ctx8_align(ctx8_matrix(testing, vocab, model_name), x_tr)
+    fitted <- glmnet::cv.glmnet(
+      x = x_tr, y = training$pathogen,
+      family = "binomial", alpha = 0.5,
+      foldid = inner_fold, type.measure = "deviance", standardize = TRUE
+    )
+    pp <- as.numeric(stats::predict(fitted, newx = x_te, s = "lambda.1se", type = "response"))
+    ctx8_fold_results[[paste(model_name, fold, sep = "_")]] <- tibble::tibble(
+      ExpertRow = testing$ExpertRow, SampleID = as.character(testing$SampleID),
+      Patient = testing$Patient, truth = testing$pathogen, model = model_name,
+      fold = fold, prob_pathogen = pp
+    )
+  }
+}
+ctx8_oof <- dplyr::bind_rows(ctx8_fold_results)
+stopifnot(nrow(ctx8_oof) == nrow(ctx8)*length(ctx8_models),
+          !anyDuplicated(ctx8_oof[c("ExpertRow", "model")]),
+          all(is.finite(ctx8_oof$prob_pathogen)),
+          all(ctx8_oof$prob_pathogen >= 0 & ctx8_oof$prob_pathogen <= 1))
+readr::write_tsv(ctx8_oof, file.path(out8, "S8_context_model_patient_grouped_oof_predictions.tsv"))
+
+# AUROC is a descriptive discrimination measure of expert verdicts, not diagnostic ROC.
+ctx8_auc <- function(y, p) {
+  n1 <- sum(y == 1); n0 <- sum(y == 0)
+  if (n1 == 0 || n0 == 0) return(NA_real_)
+  (sum(rank(p, ties.method = "average")[y == 1]) - n1*(n1+1)/2)/(n1*n0)
+}
+ctx8_scores <- function(d) {
+  p <- pmin(pmax(d$prob_pathogen, 1e-8), 1-1e-8)
+  tibble::tibble(
+    n_taxon_evaluations = nrow(d),
+    n_specimens = dplyr::n_distinct(d$SampleID),
+    n_patients = dplyr::n_distinct(d$Patient),
+    n_pathogen = sum(d$truth == 1),
+    n_contaminant = sum(d$truth == 0),
+    Brier = mean((p-d$truth)^2),
+    LogLoss = -mean(d$truth*log(p)+(1-d$truth)*log1p(-p)),
+    AUROC_Q1 = ctx8_auc(d$truth,p)
+  )
+}
+ctx8_metrics <- ctx8_oof %>%
+  dplyr::group_by(model) %>%
+  dplyr::group_modify(~ctx8_scores(.x)) %>%
+  dplyr::ungroup()
+base_brier8 <- ctx8_metrics$Brier[ctx8_metrics$model == "taxonomy_abundance"]
+base_logloss8 <- ctx8_metrics$LogLoss[ctx8_metrics$model == "taxonomy_abundance"]
+base_auc8 <- ctx8_metrics$AUROC_Q1[ctx8_metrics$model == "taxonomy_abundance"]
+ctx8_metrics <- ctx8_metrics %>%
+  dplyr::mutate(delta_Brier = Brier - base_brier8,
+                delta_LogLoss = LogLoss - base_logloss8,
+                delta_AUROC = AUROC_Q1 - base_auc8)
+readr::write_tsv(ctx8_metrics, file.path(out8, "S8_Table_context_incremental_value.tsv"))
+print(ctx8_metrics, n = Inf)
+```
+
+## 8.9 Patient-cluster bootstrap uncertainty and publication displays
+
+Resample **patients**, retaining every Q1 detection within a selected patient. These percentile confidence intervals describe variability in the *fixed out-of-fold prediction comparisons*; they do not refit the entire nested cross-validation pipeline and therefore do **not** quantify training-sample/model-selection uncertainty. Use them as exploratory uncertainty, not a confirmatory p-value. Results should be interpreted alongside sample size, sparsity, missing-context exclusions, and the fact that expert Q1 itself incorporates clinical context.
+
+```{r s8-context-bootstrap-figures}
+ctx8_wide <- ctx8_oof %>%
+  dplyr::select(ExpertRow, Patient, SampleID, truth, model, prob_pathogen) %>%
+  tidyr::pivot_wider(names_from = model, values_from = prob_pathogen)
+stopifnot(nrow(ctx8_wide) == nrow(ctx8), !anyNA(ctx8_wide[ctx8_models]))
+ctx8_patients <- unique(ctx8_wide$Patient)
+B8 <- 1000L
+set.seed(20261116)
+ctx8_boot <- vector("list", B8)
+for (b in seq_len(B8)) {
+  draw <- sample(ctx8_patients, length(ctx8_patients), replace = TRUE)
+  ix <- unlist(lapply(draw, function(pt) which(ctx8_wide$Patient == pt)), use.names = FALSE)
+  dd <- ctx8_wide[ix, , drop = FALSE]
+  y <- dd$truth
+  brier_base <- mean((dd$taxonomy_abundance-y)^2)
+  loss_base <- -mean(y*log(pmax(dd$taxonomy_abundance, 1e-8)) +
+                       (1-y)*log1p(-pmin(dd$taxonomy_abundance, 1-1e-8)))
+  auc_base <- ctx8_auc(y, dd$taxonomy_abundance)
+  ctx8_boot[[b]] <- dplyr::bind_rows(lapply(ctx8_models[-1], function(m) {
+    p <- dd[[m]]
+    loss <- -mean(y*log(pmax(p, 1e-8)) + (1-y)*log1p(-pmin(p, 1-1e-8)))
+    tibble::tibble(model = m,
+                   delta_Brier = mean((p-y)^2)-brier_base,
+                   delta_LogLoss = loss-loss_base,
+                   delta_AUROC = ctx8_auc(y,p)-auc_base)
+  })) %>% dplyr::mutate(bootstrap = b)
+}
+ctx8_boot_df <- dplyr::bind_rows(ctx8_boot)
+
+# Check bootstrap completeness and valid AUROC replicates
+bootstrap_qc8 <- ctx8_boot_df %>%
+  dplyr::group_by(model) %>%
+  dplyr::summarise(
+    n_bootstrap = dplyr::n(),
+    n_valid_Brier = sum(is.finite(delta_Brier)),
+    n_valid_LogLoss = sum(is.finite(delta_LogLoss)),
+    n_valid_AUROC = sum(is.finite(delta_AUROC)),
+    .groups = "drop"
+  )
+
+print(bootstrap_qc8, n = Inf)
+
+stopifnot(
+  all(bootstrap_qc8$n_bootstrap == B8),
+  all(bootstrap_qc8$n_valid_Brier == B8),
+  all(bootstrap_qc8$n_valid_LogLoss == B8)
+)
+
+ctx8_ci <- ctx8_boot_df %>%
+  dplyr::group_by(model) %>%
+  dplyr::summarise(
+    delta_Brier_low = stats::quantile(delta_Brier, .025, na.rm = TRUE),
+    delta_Brier_high = stats::quantile(delta_Brier, .975, na.rm = TRUE),
+    delta_LogLoss_low = stats::quantile(delta_LogLoss, .025, na.rm = TRUE),
+    delta_LogLoss_high = stats::quantile(delta_LogLoss, .975, na.rm = TRUE),
+    delta_AUROC_low = stats::quantile(delta_AUROC, .025, na.rm = TRUE),
+    delta_AUROC_high = stats::quantile(delta_AUROC, .975, na.rm = TRUE),
+    .groups = "drop"
+  )
+ctx8_final_table <- ctx8_metrics %>%
+  dplyr::left_join(ctx8_ci, by = "model")
+readr::write_tsv(ctx8_final_table, file.path(out8, "S8_Table_context_incremental_value_with_CI.tsv"))
+print(ctx8_final_table, n = Inf)
+
+label_models8 <- c(
+  taxonomy_abundance = "Taxonomy + abundance (reference)",
+  taxonomy_abundance_site = "+ Anatomical site",
+  taxonomy_abundance_material = "+ Specimen material",
+  taxonomy_abundance_site_material = "+ Site + material"
+)
+plot_ctx8 <- ctx8_final_table %>%
+  dplyr::filter(model != "taxonomy_abundance") %>%
+  dplyr::mutate(label = factor(label_models8[model],
+    levels = rev(unname(label_models8[-1]))))
+p_ctx8 <- ggplot2::ggplot(plot_ctx8, ggplot2::aes(x = delta_Brier, y = label)) +
+  ggplot2::geom_vline(xintercept = 0, linetype = "dashed", colour = "grey50") +
+  ggplot2::geom_errorbarh(ggplot2::aes(xmin = delta_Brier_low, xmax = delta_Brier_high),
+                          height = .14, linewidth = .55, colour = "grey30") +
+  ggplot2::geom_point(size = 2.7, shape = 21, fill = "#3B6D91", colour = "#3B6D91") +
+  ggplot2::labs(x = expression(Delta*"Brier score vs taxonomy + abundance"),
+                y = NULL,
+                subtitle = "Negative differences indicate improved prediction of expert Q1 verdicts") +
+  ggplot2::theme_classic(base_size = 11) +
+  ggplot2::theme(plot.subtitle = ggplot2::element_text(size = 9),
+                 axis.text.y = ggplot2::element_text(size = 10))
+print(p_ctx8)
+ggplot2::ggsave(file.path(dir_fig8, "Figure8_context_incremental_Brier.pdf"),
+                p_ctx8, width = 180, height = 100, units = "mm", device = grDevices::cairo_pdf)
+ggplot2::ggsave(file.path(dir_fig8, "Figure8_context_incremental_Brier.png"),
+                p_ctx8, width = 180, height = 100, units = "mm", dpi = 600, bg = "white")
+
+# A descriptive second figure with transparent cell denominators, not naive inferential CIs.
+ctx8_plot_by_context <- ctx8 %>%
+  tidyr::pivot_longer(cols = c(site_context, material_context),
+                      names_to = "context_variable", values_to = "context_level") %>%
+  dplyr::group_by(context_variable, context_level) %>%
+  dplyr::summarise(n_detections = dplyr::n(),
+                   n_specimens = dplyr::n_distinct(SampleID),
+                   n_pathogen = sum(pathogen),
+                   proportion_pathogen = mean(pathogen), .groups = "drop")
+readr::write_tsv(ctx8_plot_by_context, file.path(out8, "S8_Figure_context_descriptive_source.tsv"))
+p_context_descriptive8 <- ggplot2::ggplot(ctx8_plot_by_context,
+                   ggplot2::aes(x = proportion_pathogen, y = context_level)) +
+  ggplot2::geom_segment(ggplot2::aes(x = 0, xend = proportion_pathogen,
+                                     yend = context_level), colour = "grey75") +
+  ggplot2::geom_point(size = 2.3, colour = "#3B6D91") +
+  ggplot2::geom_text(ggplot2::aes(label = paste0("n=", n_detections)),
+                     hjust = -0.18, size = 3) +
+  ggplot2::facet_grid(context_variable ~ ., scales = "free_y", space = "free_y") +
+  ggplot2::scale_x_continuous(labels = function(x) paste0(round(100*x), "%"),
+                             limits = c(0,1.16), breaks = c(0,.25,.5,.75,1)) +
+  ggplot2::labs(x = "Q1 Pathogen proportion among resolved detection evaluations", y = NULL,
+                caption = "Descriptive only; repeated taxa and patients are not independent") +
+  ggplot2::theme_classic(base_size = 10)
+print(p_context_descriptive8)
+ggplot2::ggsave(file.path(dir_fig8, "FigureS8_Q1_by_site_material.pdf"),
+                p_context_descriptive8, width = 180, height = 155, units = "mm",
+                device = grDevices::cairo_pdf)
+ggplot2::ggsave(file.path(dir_fig8, "FigureS8_Q1_by_site_material.png"),
+                p_context_descriptive8, width = 180, height = 155, units = "mm", dpi = 600, bg = "white")
+```
+
+### Frozen interpretation rule for the manuscript
+
+The primary analysis evaluated whether anatomical site and specimen material improved patient-held-out prediction of expert Q1 Pathogen-versus-Contaminant classifications beyond bacterial genus and relative abundance.
+
+Adding anatomical site, specimen material, or both did not improve out-of-fold prediction in the selected expert-reviewed population. The combined context model had a higher Brier score than the baseline (ΔBrier = +0.00864; 95% patient-cluster bootstrap CI, +0.00392 to +0.01460), with higher log loss and lower AUROC. The bootstrap intervals describe variability in fixed out-of-fold predictions and do not account for model-refitting or selection uncertainty.
+
+These results do not establish that anatomical site or specimen material is clinically irrelevant. They indicate that the tested contextual variables did not improve prediction of expert Q1 classifications under the specified modelling approach. The Section 8.4 mixed-effects associations should be reported separately and should not be interpreted as evidence of incremental predictive information beyond taxonomy.
+
+The supervised models predict expert adjudications, not independently confirmed bacterial pathogenicity or patient infection status. Expert Q1 classifications may themselves have incorporated anatomical and clinical context.
+
+### Suggested Methods text
+
+Within the expert-reviewed subset, we developed elastic-net logistic regression models to predict taxon-level Q1 Pathogen-versus-Contaminant classifications using bacterial genus and relative abundance. Model performance was evaluated using nested patient-grouped cross-validation, with regularization parameters selected within the training folds.
+
+We also compared four models using genus and relative abundance alone or supplemented with anatomical site, specimen material, or both. All models were evaluated on identical patient-grouped validation folds and taxon evaluations with complete contextual metadata. Incremental predictive information was assessed using paired differences in out-of-fold Brier score (primary outcome), log loss, and AUROC (secondary outcomes). Percentile confidence intervals were estimated using 1,000 patient-cluster bootstrap replicates of the fixed out-of-fold predictions without refitting the models.
+
+The genus-and-abundance classifier was subsequently fitted to the expert-reviewed evaluations and applied exploratorily to bacterial detections from specimens without expert Q1 review. These predictions were not independently validated and were not considered diagnostic classifications.
+
+### Suggested Results text
+
+**Supervised classification of expert Q1 verdicts**
+
+The supervised analysis included 385 linked, resolved taxon evaluations from 120 specimens belonging to 93 patients. Of these evaluations, 269 were classified as Pathogen and 116 as Contaminant. Patient-grouped nested cross-validation of the genus-and-relative-abundance classifier yielded an accuracy of 68.8%, sensitivity of 77.3%, specificity of 49.1%, and Brier score of 0.177. The final fitted model retained genus-associated coefficients, whereas the coefficient for relative abundance was zero. A sensitivity analysis retaining an unpenalized abundance coefficient did not improve predictive performance.
+
+**Exploratory predictions for previously unreviewed specimens**
+
+The fitted classifier was applied to 161 bacterial detections from all 71 previously unreviewed specimens with retained sequencing reads. At a probability threshold of 0.5, 96 detections were assigned a predicted Pathogen classification and 65 a predicted Contaminant classification. Among the 65 predicted Contaminant detections, 61 belonged to genera pooled into the `Other_genus` category. These model-generated classifications have not been validated against expert Q1 adjudications.
+
+**Incremental predictive value of clinical context**
+
+The clinical-context comparison included 376 linked, resolved taxon evaluations from 115 specimens and 88 patients. Nine evaluations from five specimens were excluded because anatomical-site information was unavailable.
+
+The baseline model including bacterial genus and relative abundance achieved a Brier score of 0.188, log loss of 0.555, and AUROC of 0.721. Adding specimen material increased the Brier score by 0.00411 (95% patient-cluster bootstrap CI, 0.000103 to 0.00902), while adding anatomical site increased it by 0.00577 (95% CI, 0.00228 to 0.00961). Adding both variables increased the Brier score by 0.00864 (95% CI, 0.00392 to 0.01460). The combined model also showed higher log loss (Δ = +0.0217) and lower AUROC (Δ = −0.0386). Thus, the tested clinical-context variables did not improve prediction of expert Q1 classifications in this dataset.
+
+## Final reporting decisions
+
+1. Retain the full-cohort sequencing and diagnostic results from Sections 1–7 without alteration.
+2. Report the populations separately: 136 expert-reviewed specimens, 385 linked and resolved Q1 evaluations from 120 specimens for the supervised classifier, and 376 evaluations from 115 specimens for the complete-context comparison.
+3. Treat anatomical-site, specimen-material, and prosthetic-association findings as exploratory analyses of expert adjudication, not independently confirmed infection status.
+4. For sparse categories, retain descriptive results and model diagnostics; avoid interpreting unstable odds ratios.
+5. Restrict the prosthetic-association analysis to specimens with directly recorded clinical annotations. Do not impute prosthetic status for specimens without that information.
+6. Report patient-grouped cross-validation separately from predictions generated by the final fitted model. Clearly identify predictions for the 71 unreviewed specimens as exploratory and unvalidated.
+7. Retain bacterial genus and relative abundance as the prespecified baseline predictors, while reporting that relative abundance was not retained in the final penalized fit and did not improve performance in the sensitivity analyses.
+8. Use the paired out-of-fold Brier difference from Sections 8.8–8.9 as the primary measure of incremental clinical-context information. Treat Section 8.4 mixed-effects results as complementary association analyses.
+9. Report the patient-cluster bootstrap intervals as conditional uncertainty estimates based on fixed predictions, not as independent validation or confirmatory tests.
+10. Freeze the reported results after completing model diagnostics, validation-fold checks, metadata verification, and reproducibility checks. Do not alter predictors or model settings in response to the observed comparisons without identifying the analysis as exploratory.
+
+```{r s8-final-figures-setup}
+
+# ============================================================
+# Publication and presentation figures: Q3.10–Q3.12
+# ============================================================
+
+required_fig_pkgs8 <- c(
+  "dplyr", "tidyr", "readr", "ggplot2",
+  "patchwork", "scales", "tibble"
+)
+
+missing_fig_pkgs8 <- required_fig_pkgs8[
+  !vapply(
+    required_fig_pkgs8,
+    requireNamespace,
+    logical(1),
+    quietly = TRUE
+  )
+]
+
+if (length(missing_fig_pkgs8) > 0L) {
+  stop(
+    "Install missing packages: ",
+    paste(missing_fig_pkgs8, collapse = ", ")
+  )
+}
+
+stopifnot(exists("out8"), dir.exists(out8))
+
+dir_fig_final8 <- file.path(
+  out8,
+  "final_presentation_figures"
+)
+
+dir.create(
+  dir_fig_final8,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+read_final8 <- function(filename) {
+  path <- file.path(out8, filename)
+  if (!file.exists(path)) {
+    stop("Missing Section 8 export: ", path)
+  }
+  readr::read_tsv(path, show_col_types = FALSE)
+}
+
+save_final8 <- function(plot, filename, width = 14, height = 8) {
+
+  print(plot)
+
+  ggplot2::ggsave(
+    file.path(dir_fig_final8, paste0(filename, ".pdf")),
+    plot = plot,
+    width = width,
+    height = height,
+    units = "in",
+    device = grDevices::cairo_pdf
+  )
+
+  ggplot2::ggsave(
+    file.path(dir_fig_final8, paste0(filename, ".png")),
+    plot = plot,
+    width = width,
+    height = height,
+    units = "in",
+    dpi = 300,
+    bg = "white"
+  )
+}
+
+COL_MODEL8 <- c(
+  "Genus only" = "#315B76",
+  "Genus + abundance" = "#BC5661",
+  "Training-fold prevalence" = "#8B959F",
+  "Always Pathogen" = "#BBC2C7"
+)
+
+COL_PRED8 <- c(
+  "Predicted Pathogen" = "#BC5661",
+  "Predicted Contaminant" = "#315B76"
+)
+
+theme_final8 <- function(base_size = 13) {
+  ggplot2::theme_classic(base_size = base_size) +
+    ggplot2::theme(
+      plot.title = ggplot2::element_text(
+        face = "bold", size = base_size + 3
+      ),
+      plot.subtitle = ggplot2::element_text(
+        size = base_size - 1,
+        colour = "grey35"
+      ),
+      strip.text = ggplot2::element_text(
+        face = "bold", size = base_size
+      ),
+      axis.text = ggplot2::element_text(
+        colour = "grey25"
+      ),
+      legend.position = "bottom",
+      legend.title = ggplot2::element_text(
+        size = base_size - 1
+      ),
+      plot.caption = ggplot2::element_text(
+        size = base_size - 3,
+        colour = "grey40",
+        hjust = 0
+      ),
+      plot.margin = ggplot2::margin(
+        10, 12, 12, 10
+      )
+    )
+}
+
+cat("Output directory:\n", dir_fig_final8, "\n")
+
+```
+
+
+### Chunk 2 — Question 3.10, Slide 1: ROC and calibration
+
+This compares **genus-only** against **genus + relative abundance**, using the same 385 patient-grouped out-of-fold predictions. The ROC curve measures discrimination; the calibration plot compares predicted Q1 Pathogen probabilities with observed expert verdict proportions.
+
+<CodeBlock language="r" editable>
+```{r s8-final-310-roc-calibration}
+
+# ============================================================
+# Q3.10 — Slide 1
+# ROC and grouped calibration
+# ============================================================
+
+pred310 <- read_final8(
+  "S8_genus_vs_genus_abundance_predictions.tsv"
+)
+
+stopifnot(
+  nrow(pred310) == 385L,
+  !anyDuplicated(pred310$ExpertRow),
+  all(pred310$truth %in% c(0, 1)),
+  !anyNA(pred310$genus_only),
+  !anyNA(pred310$genus_abundance)
+)
+
+long310 <- pred310 %>%
+  tidyr::pivot_longer(
+    cols = c(genus_only, genus_abundance),
+    names_to = "model",
+    values_to = "probability"
+  ) %>%
+  dplyr::mutate(
+    model = dplyr::recode(
+      model,
+      genus_only = "Genus only",
+      genus_abundance = "Genus + abundance"
+    )
+  )
+
+stopifnot(
+  all(long310$probability >= 0),
+  all(long310$probability <= 1)
+)
+
+# AUROC from held-out predictions
+auc310 <- function(y, p) {
+  n1 <- sum(y == 1)
+  n0 <- sum(y == 0)
+
+  stopifnot(n1 > 0, n0 > 0)
+
+  ranks <- rank(p, ties.method = "average")
+
+  (sum(ranks[y == 1]) - n1 * (n1 + 1) / 2) /
+    (n1 * n0)
+}
+
+# Exact empirical ROC coordinates
+roc_coords310 <- function(dat) {
+
+  thresholds <- c(
+    Inf,
+    sort(unique(dat$probability), decreasing = TRUE)
+  )
+
+  tibble::tibble(
+    threshold = thresholds,
+    FPR = vapply(
+      thresholds,
+      function(t) {
+        mean(dat$probability[dat$truth == 0] >= t)
+      },
+      numeric(1)
+    ),
+    TPR = vapply(
+      thresholds,
+      function(t) {
+        mean(dat$probability[dat$truth == 1] >= t)
+      },
+      numeric(1)
+    )
+  ) %>%
+    dplyr::arrange(FPR, TPR)
+}
+
+roc310 <- long310 %>%
+  dplyr::group_by(model) %>%
+  dplyr::group_modify(
+    ~ roc_coords310(.x)
+  ) %>%
+  dplyr::ungroup()
+
+performance310 <- long310 %>%
+  dplyr::group_by(model) %>%
+  dplyr::summarise(
+    n_evaluations = dplyr::n(),
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_patients = dplyr::n_distinct(Patient),
+    AUROC = auc310(truth, probability),
+    Brier = mean((probability - truth)^2),
+    Accuracy = mean(
+      as.integer(probability >= 0.5) == truth
+    ),
+    Sensitivity = mean(
+      probability[truth == 1] >= 0.5
+    ),
+    Specificity = mean(
+      probability[truth == 0] < 0.5
+    ),
+    .groups = "drop"
+  )
+
+print(performance310, n = Inf)
+
+# Grouped calibration: fixed probability intervals
+calibration310 <- long310 %>%
+  dplyr::mutate(
+    probability_bin = cut(
+      probability,
+      breaks = seq(0, 1, by = 0.2),
+      include.lowest = TRUE
+    )
+  ) %>%
+  dplyr::group_by(model, probability_bin) %>%
+  dplyr::summarise(
+    n_evaluations = dplyr::n(),
+    mean_predicted = mean(probability),
+    observed_pathogen_fraction = mean(truth),
+    .groups = "drop"
+  )
+
+p_roc310 <- ggplot2::ggplot(
+  roc310,
+  ggplot2::aes(
+    x = FPR,
+    y = TPR,
+    colour = model
+  )
+) +
+  ggplot2::geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    colour = "grey70"
+  ) +
+  ggplot2::geom_step(linewidth = 1.2) +
+  ggplot2::coord_equal(
+    xlim = c(0, 1),
+    ylim = c(0, 1),
+    expand = FALSE
+  ) +
+  ggplot2::scale_colour_manual(
+    values = COL_MODEL8
+  ) +
+  ggplot2::scale_x_continuous(
+    labels = scales::percent_format()
+  ) +
+  ggplot2::scale_y_continuous(
+    labels = scales::percent_format()
+  ) +
+  ggplot2::labs(
+    title = "A. Discrimination",
+    x = "False-positive rate",
+    y = "Sensitivity",
+    colour = NULL
+  ) +
+  theme_final8()
+
+p_cal310 <- ggplot2::ggplot(
+  calibration310,
+  ggplot2::aes(
+    x = mean_predicted,
+    y = observed_pathogen_fraction,
+    colour = model,
+    group = model
+  )
+) +
+  ggplot2::geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    colour = "grey70"
+  ) +
+  ggplot2::geom_line(linewidth = 1) +
+  ggplot2::geom_point(
+    ggplot2::aes(size = n_evaluations)
+  ) +
+  ggplot2::coord_equal(
+    xlim = c(0, 1),
+    ylim = c(0, 1),
+    expand = FALSE
+  ) +
+  ggplot2::scale_colour_manual(
+    values = COL_MODEL8
+  ) +
+  ggplot2::scale_size_continuous(
+    range = c(2.5, 6),
+    name = "Evaluations per bin"
+  ) +
+  ggplot2::scale_x_continuous(
+    labels = scales::percent_format()
+  ) +
+  ggplot2::scale_y_continuous(
+    labels = scales::percent_format()
+  ) +
+  ggplot2::labs(
+    title = "B. Grouped calibration",
+    x = "Mean predicted Q1 Pathogen probability",
+    y = "Observed Pathogen fraction",
+    colour = NULL
+  ) +
+  theme_final8()
+
+fig310_slide1 <- (
+  p_roc310 | p_cal310
+) +
+  patchwork::plot_annotation(
+    title = "Prediction of expert Q1 classifications",
+    subtitle = paste(
+      "Patient-grouped cross-validation |",
+      "385 evaluations | 120 specimens | 93 patients"
+    ),
+    caption = paste(
+      "Out-of-fold predictions.",
+      "Calibration uses five fixed probability intervals.",
+      "The target is the expert Q1 verdict, not confirmed infection."
+    )
+  )
+
+save_final8(
+  fig310_slide1,
+  "Slide_3_10_1_ROC_calibration",
+  width = 16,
+  height = 8
+)
+
+readr::write_tsv(
+  performance310,
+  file.path(dir_fig_final8, "Table_3_10_model_performance.tsv")
+)
+
+readr::write_tsv(
+  calibration310,
+  file.path(dir_fig_final8, "Table_3_10_calibration_bins.tsv")
+)
+
+```
+
+```{r s8-final-310-model-comparison}
+
+# ============================================================
+# Q3.10 — Slide 2
+# Genus-only versus genus + abundance and baselines
+# ============================================================
+
+metrics310 <- read_final8(
+  "S8_genus_vs_genus_abundance_metrics.tsv"
+)
+
+baselines310 <- read_final8(
+  "S8_supervised_baseline_comparison.tsv"
+)
+
+models310 <- metrics310 %>%
+  dplyr::transmute(
+    Model = dplyr::recode(
+      model,
+      genus_only = "Genus only",
+      genus_abundance = "Genus + abundance"
+    ),
+    N = n,
+    Accuracy = accuracy,
+    Sensitivity = sensitivity,
+    Specificity = specificity,
+    Brier = Brier,
+    LogLoss = LogLoss
+  )
+
+baseline_models310 <- baselines310 %>%
+  dplyr::filter(
+    model != "Genus + abundance"
+  ) %>%
+  dplyr::transmute(
+    Model = model,
+    N = 385L,
+    Accuracy = accuracy,
+    Sensitivity = NA_real_,
+    Specificity = NA_real_,
+    Brier = Brier_score,
+    LogLoss = NA_real_
+  )
+
+table310 <- dplyr::bind_rows(
+  models310,
+  baseline_models310
+) %>%
+  dplyr::mutate(
+    Model = factor(
+      Model,
+      levels = c(
+        "Genus only",
+        "Genus + abundance",
+        "Training-fold prevalence",
+        "Always Pathogen"
+      )
+    )
+  ) %>%
+  dplyr::arrange(Model)
+
+print(table310, n = Inf)
+
+plot_data310 <- table310 %>%
+  tidyr::pivot_longer(
+    cols = c(Accuracy, Brier),
+    names_to = "Metric",
+    values_to = "Value"
+  ) %>%
+  dplyr::mutate(
+    Metric = factor(
+      Metric,
+      levels = c("Accuracy", "Brier")
+    )
+  )
+
+fig310_slide2 <- ggplot2::ggplot(
+  plot_data310,
+  ggplot2::aes(
+    x = Model,
+    y = Value,
+    fill = Model
+  )
+) +
+  ggplot2::geom_col(
+    width = 0.62
+  ) +
+  ggplot2::geom_text(
+    ggplot2::aes(
+      label = sprintf("%.3f", Value)
+    ),
+    vjust = -0.5,
+    size = 4.5
+  ) +
+  ggplot2::facet_wrap(
+    ~ Metric,
+    nrow = 1,
+    scales = "free_y"
+  ) +
+  ggplot2::scale_fill_manual(
+    values = COL_MODEL8
+  ) +
+  ggplot2::scale_y_continuous(
+    expand = ggplot2::expansion(
+      mult = c(0, 0.18)
+    )
+  ) +
+  ggplot2::labs(
+    title = "Does relative abundance improve prediction?",
+    subtitle = paste(
+      "Genus-only and genus + abundance models",
+      "compared with simple baselines"
+    ),
+    x = NULL,
+    y = NULL,
+    caption = paste(
+      "Accuracy: higher is better.",
+      "Brier score: lower is better.",
+      "All results use 385 patient-held-out Q1 evaluations."
+    )
+  ) +
+  theme_final8(14) +
+  ggplot2::theme(
+    axis.text.x = ggplot2::element_text(
+      angle = 25,
+      hjust = 1,
+      size = 11
+    ),
+    legend.position = "none"
+  )
+
+save_final8(
+  fig310_slide2,
+  "Slide_3_10_2_models_baselines",
+  width = 15,
+  height = 7.5
+)
+
+readr::write_tsv(
+  table310 %>% dplyr::mutate(Model = as.character(Model)),
+  file.path(dir_fig_final8, "Table_3_10_models_baselines.tsv")
+)
+
+```
+
+```{r s8-final-311-context-comparison}
+
+# ============================================================
+# Q3.11 — Slide 1
+# Incremental value of clinical context
+# ============================================================
+
+context311 <- read_final8(
+  "S8_Table_context_incremental_value_with_CI.tsv"
+)
+
+population311 <- read_final8(
+  "S8_context_comparison_population.tsv"
+)
+
+stopifnot(
+  nrow(context311) == 4L,
+  all(context311$n_taxon_evaluations == 376L),
+  all(context311$n_specimens == 115L),
+  all(context311$n_patients == 88L)
+)
+
+context_labels311 <- c(
+  "taxonomy_abundance" = "Genus + abundance",
+  "taxonomy_abundance_material" = "+ Specimen material",
+  "taxonomy_abundance_site" = "+ Anatomical site",
+  "taxonomy_abundance_site_material" = "+ Site + material"
+)
+
+context311 <- context311 %>%
+  dplyr::mutate(
+    Model = unname(context_labels311[model]),
+    Model = factor(
+      Model,
+      levels = unname(context_labels311)
+    )
+  )
+
+stopifnot(!anyNA(context311$Model))
+
+# Reference model has no CI for delta = 0
+forest311 <- context311 %>%
+  dplyr::filter(
+    !is.na(delta_Brier_low),
+    !is.na(delta_Brier_high)
+  ) %>%
+  dplyr::mutate(
+    label = sprintf(
+      "%+.4f [%+.4f, %+.4f]",
+      delta_Brier,
+      delta_Brier_low,
+      delta_Brier_high
+    )
+  )
+
+fig311 <- ggplot2::ggplot(
+  forest311,
+  ggplot2::aes(
+    x = delta_Brier,
+    y = Model
+  )
+) +
+  ggplot2::geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    linewidth = 0.65,
+    colour = "grey55"
+  ) +
+  ggplot2::geom_errorbar(
+    ggplot2::aes(
+      xmin = delta_Brier_low,
+      xmax = delta_Brier_high
+    ),
+    width = 0.12,
+    linewidth = 0.85,
+    colour = "#315B76"
+  ) +
+  ggplot2::geom_point(
+    size = 4,
+    colour = "#315B76"
+  ) +
+  ggplot2::scale_x_continuous(
+    labels = function(x) sprintf("%+.3f", x),
+    expand = ggplot2::expansion(
+      mult = c(0.08, 0.08)
+    )
+  ) +
+  ggplot2::labs(
+    title = "Adding clinical context did not improve Q1 prediction",
+    subtitle = paste(
+      "Change in out-of-fold Brier score relative",
+      "to genus + abundance; 95% patient-bootstrap CIs"
+    ),
+    x = "ΔBrier score (positive = higher prediction error)",
+    y = NULL,
+    caption = paste(
+      "Same 376 Q1 evaluations from 115 specimens",
+      "and 88 patients for all four models.",
+      "Negative values favour the context model."
+    )
+  ) +
+  theme_final8(15) +
+  ggplot2::theme(
+    axis.text.y = ggplot2::element_text(
+      size = 14
+    )
+  )
+
+print(forest311 %>%
+  dplyr::select(Model, delta_Brier, delta_Brier_low,
+                delta_Brier_high, label))
+
+save_final8(
+  fig311,
+  "Slide_3_11_1_incremental_Brier",
+  width = 14,
+  height = 6.5
+)
+
+# Publication model-comparison table
+table311 <- context311 %>%
+  dplyr::transmute(
+    Model = as.character(Model),
+    Q1_evaluations = n_taxon_evaluations,
+    Specimens = n_specimens,
+    Patients = n_patients,
+    Brier = Brier,
+    AUROC = AUROC_Q1,
+    Delta_Brier = delta_Brier,
+    CI_lower = delta_Brier_low,
+    CI_upper = delta_Brier_high,
+    Delta_Brier_95CI = dplyr::if_else(
+      is.na(delta_Brier_low),
+      "Reference",
+      sprintf(
+        "%+.4f (%+.4f to %+.4f)",
+        delta_Brier,
+        delta_Brier_low,
+        delta_Brier_high
+      )
+    )
+  )
+
+print(table311, n = Inf)
+
+readr::write_tsv(
+  table311,
+  file.path(
+    dir_fig_final8,
+    "Table_3_11_context_incremental_value.tsv"
+  )
+)
+
+readr::write_tsv(
+  population311,
+  file.path(
+    dir_fig_final8,
+    "Table_3_11_population_audit.tsv"
+  )
+)
+
+```
+
+```{r s8-final-312-unreviewed-predictions}
+
+# ============================================================
+# Q3.12 — Slide 1
+# Exploratory classification in unreviewed specimens
+# ============================================================
+
+pred312 <- read_final8(
+  "S8_unreviewed_taxon_Q1_predictions.tsv"
+)
+
+coverage312 <- read_final8(
+  "S8_unreviewed_prediction_coverage.tsv"
+)
+
+stopifnot(
+  nrow(pred312) == 161L,
+  dplyr::n_distinct(pred312$SampleID) == 71L,
+  coverage312$n_detection_rows[1] == nrow(pred312),
+  all(
+    pred312$predicted_Q1_pathogen_probability >= 0 &
+    pred312$predicted_Q1_pathogen_probability <= 1
+  )
+)
+
+class312 <- pred312 %>%
+  dplyr::count(
+    predicted_Q1_class,
+    name = "n_detections"
+  ) %>%
+  dplyr::mutate(
+    percentage = 100 * n_detections / sum(n_detections)
+  )
+
+print(class312, n = Inf)
+
+p_class312 <- ggplot2::ggplot(
+  class312,
+  ggplot2::aes(
+    x = predicted_Q1_class,
+    y = n_detections,
+    fill = predicted_Q1_class
+  )
+) +
+  ggplot2::geom_col(
+    width = 0.62
+  ) +
+  ggplot2::geom_text(
+    ggplot2::aes(
+      label = sprintf(
+        "%d (%.1f%%)",
+        n_detections,
+        percentage
+      )
+    ),
+    vjust = -0.6,
+    size = 5
+  ) +
+  ggplot2::scale_fill_manual(
+    values = COL_PRED8
+  ) +
+  ggplot2::scale_y_continuous(
+    expand = ggplot2::expansion(
+      mult = c(0, 0.17)
+    )
+  ) +
+  ggplot2::labs(
+    title = "A. Predicted Q1 classifications",
+    x = NULL,
+    y = "Number of taxon detections"
+  ) +
+  theme_final8(14) +
+  ggplot2::theme(
+    axis.text.x = ggplot2::element_text(
+      size = 11
+    ),
+    legend.position = "none"
+  )
+
+# Plot discrete model scores rather than assuming
+# a smooth or continuous probability distribution.
+scores312 <- pred312 %>%
+  dplyr::count(
+    predicted_Q1_pathogen_probability,
+    name = "n_detections"
+  )
+
+p_scores312 <- ggplot2::ggplot(
+  scores312,
+  ggplot2::aes(
+    x = predicted_Q1_pathogen_probability,
+    y = n_detections
+  )
+) +
+  ggplot2::geom_col(
+    width = 0.035,
+    fill = "#315B76"
+  ) +
+  ggplot2::geom_vline(
+    xintercept = 0.5,
+    linetype = "dashed",
+    colour = "#BC5661"
+  ) +
+  ggplot2::scale_x_continuous(
+    limits = c(0, 1),
+    labels = scales::percent_format()
+  ) +
+  ggplot2::labs(
+    title = "B. Distribution of model scores",
+    x = "Predicted expert Q1 Pathogen probability",
+    y = "Number of taxon detections"
+  ) +
+  theme_final8(14)
+
+fig312_slide1 <- (
+  p_class312 | p_scores312
+) +
+  patchwork::plot_annotation(
+    title = "Exploratory predictions in unreviewed specimens",
+    subtitle = paste(
+      "71 specimens | 161 detected taxa",
+      "| no expert Q1 labels available"
+    ),
+    caption = paste(
+      "Predictions refer to expert Q1 classifications,",
+      "not clinically confirmed pathogen status.",
+      "The dashed line shows the 0.5 classification threshold."
+    )
+  )
+
+save_final8(
+  fig312_slide1,
+  "Slide_3_12_1_unreviewed_predictions",
+  width = 16,
+  height = 8
+)
+
+readr::write_tsv(
+  class312,
+  file.path(
+    dir_fig_final8,
+    "Table_3_12_predicted_class_summary.tsv"
+  )
+)
+
+readr::write_tsv(
+  coverage312,
+  file.path(
+    dir_fig_final8,
+    "Table_3_12_prediction_coverage.tsv"
+  )
+)
+
+```
+
+```{r s8-final-312-applicability-depth}
+
+# ============================================================
+# Q3.12 — Slide 2
+# Genus applicability and read-depth limitations
+# ============================================================
+
+app312 <- read_final8(
+  "S8_unreviewed_genus_applicability.tsv"
+)
+
+depth312 <- read_final8(
+  "S8_unreviewed_predictions_by_depth.tsv"
+)
+
+stopifnot(
+  sum(app312$n_detections) == 161L,
+  sum(depth312$n_detections) == 161L,
+  sum(depth312$n_specimens) == 71L
+)
+
+# ------------------------------------------------------------
+# Panel A: genus applicability
+# ------------------------------------------------------------
+
+app_summary312 <- app312 %>%
+  dplyr::mutate(
+    Applicability = dplyr::case_when(
+      genus_modelled_individually ~
+        "Individually modelled genus",
+
+      genus_seen_in_training ~
+        "Seen, but pooled as Other_genus",
+
+      TRUE ~
+        "Unseen genus (Other_genus)"
+    )
+  ) %>%
+  dplyr::group_by(
+    predicted_Q1_class,
+    Applicability
+  ) %>%
+  dplyr::summarise(
+    n_detections = sum(n_detections),
+    .groups = "drop"
+  )
+
+app_colours312 <- c(
+  "Individually modelled genus" = "#315B76",
+  "Seen, but pooled as Other_genus" = "#889EAF",
+  "Unseen genus (Other_genus)" = "#C9D2D9"
+)
+
+p_app312 <- ggplot2::ggplot(
+  app_summary312,
+  ggplot2::aes(
+    x = predicted_Q1_class,
+    y = n_detections,
+    fill = Applicability
+  )
+) +
+  ggplot2::geom_col(
+    width = 0.64
+  ) +
+  ggplot2::geom_text(
+    ggplot2::aes(
+      label = dplyr::if_else(
+        n_detections >= 4,
+        as.character(n_detections),
+        ""
+      )
+    ),
+    position = ggplot2::position_stack(
+      vjust = 0.5
+    ),
+    colour = "white",
+    size = 4
+  ) +
+  ggplot2::scale_fill_manual(
+    values = app_colours312
+  ) +
+  ggplot2::labs(
+    title = "A. Applicability to bacterial genera",
+    x = NULL,
+    y = "Number of detections",
+    fill = NULL
+  ) +
+  theme_final8(13) +
+  ggplot2::theme(
+    axis.text.x = ggplot2::element_text(
+      size = 10
+    )
+  )
+
+
+# ------------------------------------------------------------
+# Panel B: predicted classes by sequencing depth
+# ------------------------------------------------------------
+
+depth_levels312 <- c(
+  "<10 reads",
+  "10–99 reads",
+  "100–999 reads",
+  "≥1000 reads"
+)
+
+depth_long312 <- depth312 %>%
+  dplyr::select(
+    depth_group,
+    n_predicted_pathogen,
+    n_predicted_contaminant
+  ) %>%
+  tidyr::pivot_longer(
+    cols = c(
+      n_predicted_pathogen,
+      n_predicted_contaminant
+    ),
+    names_to = "class",
+    values_to = "n_class_detections"
+  ) %>%
+  dplyr::mutate(
+    depth_group = factor(
+      depth_group,
+      levels = depth_levels312
+    ),
+    class = dplyr::recode(
+      class,
+      n_predicted_pathogen = "Predicted Pathogen",
+      n_predicted_contaminant = "Predicted Contaminant"
+    )
+  )
+
+# Check totals against the original summary
+stopifnot(
+  sum(depth_long312$n_class_detections) ==
+    sum(depth312$n_detections)
+)
+
+print(depth_long312, n = Inf)
+
+p_depth312 <- ggplot2::ggplot(
+  depth_long312,
+  ggplot2::aes(
+  x = depth_group,
+  y = n_class_detections,
+  fill = class
+)
+) +
+  ggplot2::geom_col(
+    width = 0.68
+  ) +
+  ggplot2::scale_fill_manual(
+    values = COL_PRED8
+  ) +
+  ggplot2::labs(
+    title = "B. Predictions by sequencing depth",
+    subtitle = "Detection counts, not independent specimens",
+    x = "Total retained 16S reads per specimen",
+    y = "Number of detections",
+    fill = NULL
+  ) +
+  theme_final8(13)
+
+fig312_slide2 <- (
+  p_app312 | p_depth312
+) +
+  patchwork::plot_annotation(
+    title = "Applicability limitations in unreviewed specimens",
+    caption = paste(
+      "Other_genus combines genera without individual model terms.",
+      "Depth groups are descriptive and are not validated",
+      "clinical interpretation thresholds."
+    )
+  )
+
+save_final8(
+  fig312_slide2,
+  "Slide_3_12_2_applicability_depth",
+  width = 17,
+  height = 8
+)
+
+readr::write_tsv(
+  app_summary312,
+  file.path(
+    dir_fig_final8,
+    "Table_3_12_genus_applicability.tsv"
+  )
+)
+
+readr::write_tsv(
+  depth312,
+  file.path(
+    dir_fig_final8,
+    "Table_3_12_predictions_by_depth.tsv"
+  )
+)
+
+cat(
+  "\nAll five presentation figures have been generated.\n",
+  "Output directory:\n",
+  dir_fig_final8,
+  "\n"
+)
+
+```
+
+
+# for binge
+
+```{r}
+library(dplyr)
+library(readr)
+library(stringr)
+
+# Project directory
+project_dir <- "~/Documents/Projects/BINGE/Clara/Shotgun_analysis/17_November_2026"
+
+# 1. Read original zSHOMAN metadata
+zshoman_metadata <- read_csv(
+  file.path(project_dir, "zshoman_samplesheet_repaired.csv"),
+  show_col_types = FALSE,
+  col_types = cols(.default = col_character())
+)
+
+# 2. Read HFHS metadata
+# First row contains a title, so skip it
+hfhs_metadata <- read_tsv(
+  file.path("~/Documents/Projects/BINGE/Clara/Shotgun_analysis/17_November_2026/HFHS_samples.tsv"),
+  skip = 1,
+  show_col_types = FALSE
+)
+
+# The first column contains the rat identifiers
+names(hfhs_metadata)[1] <- "Rat_ID"
+
+# 3. Extract sequencing IDs and retain our cohort
+rat_mapping <- hfhs_metadata %>%
+  filter(
+    Cohort == "B1",
+    seq_run == "Run3"
+  ) %>%
+  mutate(
+    sample = str_extract(
+      basename(forward_file_name),
+      "^[0-9]+"
+    )
+  ) %>%
+  select(
+    sample,
+    Rat_ID,
+    Sample_group,
+    Sample_group_all
+  )
+
+# 4. Validate sample identifiers
+stopifnot(
+  !anyNA(rat_mapping$sample),
+  !anyDuplicated(rat_mapping$sample),
+  !anyDuplicated(zshoman_metadata$sample)
+)
+
+# Check agreement between experimental group labels
+group_check <- zshoman_metadata %>%
+  inner_join(rat_mapping, by = "sample") %>%
+  mutate(
+    zshoman_treatment = str_extract(sample_groups, "^(CC|CP)"),
+    hfhs_timepoint = if_else(
+      str_detect(Sample_group, "_before_IF$"),
+      "May20",
+      "Aug20"
+    ),
+    expected_group = paste0(Sample_group_all, "_", hfhs_timepoint)
+  )
+
+stopifnot(
+  all(group_check$sample_groups == group_check$expected_group)
+)
+
+# 5. Add Rat_ID to the existing zSHOMAN metadata
+zshoman_metadata_updated <- zshoman_metadata %>%
+  left_join(
+    rat_mapping %>% select(sample, Rat_ID),
+    by = "sample"
+  )
+
+# 6. Validate the result
+stopifnot(
+  nrow(zshoman_metadata_updated) == nrow(zshoman_metadata),
+  sum(!is.na(zshoman_metadata_updated$Rat_ID)) == 36
+)
+
+cat("Total samples:", nrow(zshoman_metadata_updated), "\n")
+cat("Samples with Rat_ID:",
+    sum(!is.na(zshoman_metadata_updated$Rat_ID)), "\n")
+
+print(
+  zshoman_metadata_updated %>%
+    count(sample_groups, name = "n")
+)
+
+print(
+  zshoman_metadata_updated %>%
+    select(sample, Old_sample, sample_groups, Rat_ID)
+)
+
+# 7. Save updated metadata
+write_csv(
+  zshoman_metadata_updated,
+  file.path(
+    project_dir,
+    "zshoman_samplesheet_repaired_with_RatID.csv"
+  )
+)
+```
+

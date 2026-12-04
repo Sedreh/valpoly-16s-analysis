@@ -1,0 +1,43 @@
+# ---- Patient-level data and identifiers: NEVER commit ----
+data/
+raw/
+Molis_export/
+Expert_evaluation/
+*.tsv
+*.csv
+*.xlsx
+*.xls
+*.rds
+*.RData
+*.rda
+*.qs
+*.biom
+*.fastq
+*.fastq.gz
+*.fq.gz
+valpoly_local_identifiers.R
+local_identifiers.R
+
+# ---- Rendered outputs and results ----
+Results*/
+results/
+output/
+outputs/
+figures/
+tables/
+*.html
+*.docx
+*.pdf
+*.png
+*.svg
+*.tiff
+*_files/
+*_cache/
+
+# ---- R / RStudio ----
+.Rhistory
+.Rproj.user/
+.RData
+.Ruserdata
+renv/library/
+.DS_Store

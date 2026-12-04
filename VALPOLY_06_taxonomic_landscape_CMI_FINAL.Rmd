@@ -1,0 +1,3251 @@
+
+# 6 Taxonomic landscape and determinants of clinical relevance
+
+This section describes what 16S detected across the clinical cohort, how frequently
+individual taxa were adjudicated as pathogens rather than contaminants, and whether
+abundance was associated with that clinical interpretation.
+
+Two denominators are kept separate throughout:
+
+- **Detection prevalence:** specimens with a taxon detected / clinical specimens with retained 16S reads.
+- **Pathogen fraction:** resolved expert evaluations called pathogen / resolved expert evaluations of that taxon.
+
+The cohort is diagnostically enriched; taxon frequencies therefore describe this study
+series and are not population prevalence estimates.
+
+```{r tx6-setup}
+TX_MIN_OCC <- 5L
+TX_FIG5_N_SHOW <- 18L
+TX_TABLE_MIN_SPEC <- 3L
+
+
+TX_VERDICT_COL <- c(
+  Pathogen = "#B2182B",
+  Contaminant = "#2166AC",
+  Unresolved = "#BDBDBD"
+)
+
+TX_GROUP_COL <- c(
+  ePCR_pos = "#1B7837",
+  ePCR_neg = "#762A83",
+  PolyM_WR = "#D95F02",
+  PolyM_NR = "#7570B3"
+)
+
+tx_theme <- function(base = 8.5) {
+  ggplot2::theme_classic(base_size = base) +
+    ggplot2::theme(
+      plot.title = ggplot2::element_text(face = "bold", size = base + 1.5),
+      plot.subtitle = ggplot2::element_text(size = base - 0.5, colour = "grey30"),
+      axis.title = ggplot2::element_text(size = base),
+      axis.text = ggplot2::element_text(size = base - 0.5),
+      legend.title = ggplot2::element_text(face = "bold", size = base - 0.5),
+      legend.text = ggplot2::element_text(size = base - 0.8),
+      plot.tag = ggplot2::element_text(face = "bold", size = base + 3),
+      plot.margin = ggplot2::margin(6, 8, 6, 6)
+    )
+}
+
+required_tx_objects <- c(
+  "detections", "sample_tbl", "df_valpoly", "expert_q1",
+  "prop_ci", "dir_cmi_source",
+  "strip_db_suffix", "clean_epithet",
+  "sample_depth",
+  "dir_tab", "dir_fig"
+)
+
+missing_tx_objects <- required_tx_objects[
+  !vapply(required_tx_objects, exists, logical(1), inherits = TRUE)
+]
+
+if (length(missing_tx_objects)) {
+  stop(
+    "Sections 6–7 require upstream object(s): ",
+    paste(missing_tx_objects, collapse = ", ")
+  )
+}
+
+tx_clinical_groups <- intersect(
+  c("ePCR_pos", "ePCR_neg", "PolyM_WR", "PolyM_NR"),
+  unique(as.character(sample_tbl$group_code))
+)
+
+if (!length(tx_clinical_groups)) {
+  stop("No clinical study groups found in `sample_tbl`.")
+}
+
+make_taxon_label_tx <- function(genus, species) {
+  g <- strip_db_suffix(genus)
+  e <- clean_epithet(genus, species)
+
+  g[is.na(g) | !nzchar(trimws(g))] <- "Unclassified"
+
+  out <- ifelse(
+    is.na(e) | !nzchar(trimws(e)),
+    paste(g, "sp."),
+    paste(g, e)
+  )
+
+  stringr::str_squish(out)
+}
+
+make_detection_key_tx <- function(genus, species) {
+  paste(
+    dplyr::coalesce(as.character(genus), "<NA>"),
+    dplyr::coalesce(as.character(species), "<NA>"),
+    sep = "||"
+  )
+}
+
+sample_label_key_tx <- function(x) {
+  x %>%
+    as.character() %>%
+    stringr::str_trim() %>%
+    stringr::str_remove("^\\+") %>%
+    stringr::str_to_lower()
+}
+
+taxonomy_string_key_tx <- function(x) {
+  x %>%
+    as.character() %>%
+    stringr::str_to_lower() %>%
+    stringr::str_replace_all("[^a-z0-9]", "")
+}
+
+# -------------------------------------------------------------------------
+# Publication display labels only
+# Computational matching always uses the original taxonomy.
+# -------------------------------------------------------------------------
+
+clean_taxon_display_tx <- function(x) {
+
+  y <- stringr::str_squish(
+    as.character(x)
+  )
+
+  # Trailing database count decorations:
+  # "Bacillus sp.(27)" -> "Bacillus sp."
+  y <- stringr::str_remove(
+    y,
+    "\\s*\\(\\d+\\)\\s*$"
+  )
+
+  # Placeholder species codes:
+  # "Haemophilus fq312002_s" -> "Haemophilus sp."
+  y <- stringr::str_replace(
+    y,
+    "\\s+[A-Za-z]+\\d+_s$",
+    " sp."
+  )
+
+  # Placeholder genus codes
+  y <- stringr::str_replace(
+    y,
+    "^(PAC\\d+)\\s+g\\s+sp\\.$",
+    "Unclassified lineage \\1"
+  )
+
+  stringr::str_squish(y)
+}
+
+
+TX_DISPLAY_OVERRIDE <- c(
+  "Pseudomonas sp.(6)" =
+    "Pseudomonas sp.",
+
+  "Bacillus sp.(27)" =
+    "Bacillus sp.",
+
+  "Fusobacterium necrophorum(1)" =
+    "Fusobacterium necrophorum",
+
+  "Pasteurella multocida(1)" =
+    "Pasteurella multocida",
+
+  "Haemophilus fq312002_s" =
+    "Haemophilus sp.",
+
+  "PAC001207 g sp." =
+    "Unclassified lineage PAC001207"
+)
+```
+
+## 6.1 Clinical specimen annotation and taxonomic landscape (Final specimen metadata)
+
+```{r tx6-annotation-prevalence}
+
+
+tx_metadata_file <- file.path(
+  dir_cmi_source,
+  "Valpoly_20231025_CBL_extended_curation.tsv"
+)
+
+stopifnot(file.exists(tx_metadata_file))
+
+tx_metadata <- readr::read_tsv(
+  tx_metadata_file,
+  show_col_types = FALSE
+)
+
+required_metadata <- c(
+  "Sample", "sample_label", "Patient",
+  "Type_of_sample_original",
+  "Type_of_sample_final",
+  "Sample_category_final",
+  "Sample_site_final",
+  "classification_source"
+)
+
+stopifnot(
+  all(required_metadata %in% names(tx_metadata))
+)
+
+tx_metadata <- tx_metadata %>%
+  dplyr::transmute(
+    SampleID = as.character(Sample),
+    Patient = as.character(Patient),
+    Type_of_sample_original =
+      as.character(Type_of_sample_original),
+    Type_of_sample_final =
+      as.character(Type_of_sample_final),
+    Sample_category_final =
+      as.character(Sample_category_final),
+    Sample_site_final =
+      as.character(Sample_site_final),
+    classification_source =
+      as.character(classification_source)
+  )
+
+
+
+# ============================================================
+# SECTION 6 — CLINICAL METADATA VALIDATION
+# Technical controls remain in the exported source file.
+# Only clinical specimens enter the prevalence analysis.
+# ============================================================
+
+clinical_ids_tx6 <- sample_tbl %>%
+  dplyr::filter(
+    as.character(group_code) %in% tx_clinical_groups
+  ) %>%
+  dplyr::pull(SampleID) %>%
+  as.character() %>%
+  unique()
+
+tx6_clinical_metadata <- tx_metadata %>%
+  dplyr::filter(
+    SampleID %in% clinical_ids_tx6
+  )
+
+# Verify complete one-to-one coverage of clinical specimens
+stopifnot(
+  !anyDuplicated(tx_metadata$SampleID),
+  !anyDuplicated(tx6_clinical_metadata$SampleID),
+  setequal(
+    tx6_clinical_metadata$SampleID,
+    clinical_ids_tx6
+  )
+)
+
+tx6_metadata_audit <- tx6_clinical_metadata %>%
+  dplyr::count(
+    classification_source,
+    name = "n_specimens"
+  )
+
+print(tx6_metadata_audit, n = Inf)
+
+valid_clinical_sources <- c(
+  "professor_curated",
+  "additional_metadata_71",
+  "requires_review"
+)
+
+unexpected_tx6 <- tx6_clinical_metadata %>%
+  dplyr::filter(
+    is.na(classification_source) |
+      !classification_source %in% valid_clinical_sources
+  )
+
+if (nrow(unexpected_tx6) > 0L) {
+  print(unexpected_tx6, n = Inf)
+  stop("Unexpected provenance among clinical specimens.")
+}
+
+tx6_annotated <- tx6_clinical_metadata %>%
+  dplyr::filter(
+    classification_source %in% c(
+      "professor_curated",
+      "additional_metadata_71"
+    )
+  )
+
+tx6_unannotated <- tx6_clinical_metadata %>%
+  dplyr::filter(
+    classification_source == "requires_review"
+  )
+
+# Audit missing or invalid annotations
+missing_annotation_tx6 <- tx6_annotated %>%
+  dplyr::filter(
+    is.na(Sample_category_final) |
+      trimws(Sample_category_final) == "" |
+      is.na(Sample_site_final) |
+      trimws(Sample_site_final) == ""
+  )
+
+unexpected_annotation_tx6 <- tx6_unannotated %>%
+  dplyr::filter(
+    !is.na(Sample_category_final) |
+      !is.na(Sample_site_final)
+  )
+
+if (nrow(missing_annotation_tx6) > 0L) {
+  print(missing_annotation_tx6, n = Inf)
+  stop("Annotated clinical specimens have missing metadata.")
+}
+
+if (nrow(unexpected_annotation_tx6) > 0L) {
+  print(unexpected_annotation_tx6, n = Inf)
+  stop("Unannotated specimens unexpectedly have metadata.")
+}
+
+stopifnot(
+  nrow(tx6_annotated) + nrow(tx6_unannotated) ==
+    nrow(tx6_clinical_metadata)
+)
+
+cat(
+  "\nClinical specimens:", nrow(tx6_clinical_metadata),
+  "\nExpert-reviewed:", sum(
+    tx6_annotated$classification_source ==
+      "professor_curated"
+  ),
+  "\nAdditionally annotated:", sum(
+    tx6_annotated$classification_source ==
+      "additional_metadata_71"
+  ),
+  "\nWithout annotation:", nrow(tx6_unannotated),
+  "\n"
+)
+
+
+
+tx_sample_meta <- sample_tbl %>%
+  dplyr::filter(
+    as.character(group_code) %in% tx_clinical_groups
+  ) %>%
+  dplyr::transmute(
+    SampleID = as.character(SampleID),
+    sample_label = as.character(sample_label),
+    group_code = as.character(group_code),
+    group_label = as.character(group_label)
+  ) %>%
+  dplyr::left_join(
+    tx_metadata,
+    by = "SampleID",
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::mutate(
+    # Keep the existing 'specimen' field for downstream
+    # compatibility, but use the final category.
+    specimen = dplyr::coalesce(
+      Sample_category_final,
+      "Unclassified"
+    ),
+
+    patient_key = dplyr::if_else(
+      is.na(Patient) | trimws(Patient) == "",
+      paste0("unlinked:", SampleID),
+      Patient
+    )
+  )
+
+stopifnot(
+  nrow(tx_sample_meta) == 269L,
+  !anyDuplicated(tx_sample_meta$SampleID),
+  !anyNA(tx_sample_meta$classification_source)
+)
+
+# Check source coverage in the clinical cohort
+tx_sample_meta %>%
+  dplyr::count(
+    classification_source,
+    specimen,
+    name = "n"
+  ) %>%
+  print(n = Inf)
+
+
+
+# ---- locally rebuild the display taxon label -------------------------------
+# `detections` remains the computational source of truth; the label is only
+# for reporting and plotting.
+
+tx_det <- detections %>%
+  dplyr::mutate(
+    SampleID = as.character(SampleID),
+    DetectionKey = make_detection_key_tx(Genus, Species),
+    Taxon_16S = make_taxon_label_tx(Genus, Species),
+    Genus_clean = strip_db_suffix(Genus)
+  ) %>%
+  dplyr::inner_join(
+    tx_sample_meta %>%
+      dplyr::select(
+        SampleID, sample_label, group_code, group_label,
+        specimen, patient_key
+      ),
+    by = "SampleID"
+  )
+
+tx_label_lookup <- tx_det %>%
+  dplyr::distinct(Taxon_16S) %>%
+  dplyr::mutate(
+    Taxon_display = clean_taxon_display_tx(Taxon_16S),
+    Taxon_display = dplyr::if_else(
+      Taxon_16S %in% names(TX_DISPLAY_OVERRIDE),
+      unname(TX_DISPLAY_OVERRIDE[Taxon_16S]),
+      Taxon_display
+    )
+  )
+
+# These two labels are structurally ambiguous and must be checked against
+# the original Genus and Species fields before manually relabelling.
+tx_ambiguous_display_audit <- tx_det %>%
+  dplyr::filter(
+    Taxon_16S %in% c(
+      "Enhydrobacter moraxella osloensis",
+      "Ezakiella bacteroides coagulans"
+    )
+  ) %>%
+  dplyr::distinct(
+    Taxon_16S,
+    Genus,
+    Species
+  )
+
+tx_ambiguous_display_audit
+
+# If more than one database assignment collapses to the same display taxon,
+# combine them only for descriptive prevalence/abundance summaries.
+tx_det_display <- tx_det %>%
+  dplyr::group_by(
+    SampleID, sample_label, group_code, group_label,
+    specimen, patient_key, Taxon_16S
+  ) %>%
+  dplyr::summarise(
+    reads = sum(reads, na.rm = TRUE),
+    rel_ab_pct = sum(rel_ab_pct, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Denominator = clinical specimens contributing at least one retained 16S
+# detection. This is a composition denominator, not the diagnostic denominator.
+# Detection prevalence = specimens with the taxon / clinical specimens with retained 16S reads
+tx_universe <- tx_sample_meta %>%
+  dplyr::inner_join(
+    sample_depth %>%
+      dplyr::transmute(
+        SampleID = as.character(SampleID),
+        total_reads = as.numeric(total_reads)
+      ) %>%
+      dplyr::filter(total_reads > 0) %>%
+      dplyr::distinct(SampleID),
+    by = "SampleID"
+  )
+
+cat(
+  "Clinical specimens with retained reads:",
+  dplyr::n_distinct(tx_universe$SampleID),
+  "\n"
+)
+
+stopifnot(
+  setequal(
+    tx_universe$SampleID,
+    tx6_annotated$SampleID
+  )
+)
+
+tx_denom_group <- tx_universe %>%
+  dplyr::group_by(group_code, group_label) %>%
+  dplyr::summarise(
+    N_specimens = dplyr::n_distinct(SampleID),
+    N_patients = dplyr::n_distinct(patient_key),
+    .groups = "drop"
+  )
+
+tx_denom_all <- tibble::tibble(
+  group_code = "All clinical",
+  group_label = "All clinical specimens",
+  N_specimens = dplyr::n_distinct(tx_universe$SampleID),
+  N_patients = dplyr::n_distinct(tx_universe$patient_key)
+)
+
+tx_denom <- dplyr::bind_rows(tx_denom_group, tx_denom_all)
+
+tx_prev_group <- tx_det_display %>%
+  dplyr::group_by(Taxon_16S, group_code, group_label) %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_patients = dplyr::n_distinct(patient_key),
+    median_rel_ab = stats::median(rel_ab_pct, na.rm = TRUE),
+    median_reads = stats::median(reads, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+tx_prev_all <- tx_det_display %>%
+  dplyr::group_by(Taxon_16S) %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_patients = dplyr::n_distinct(patient_key),
+    median_rel_ab = stats::median(rel_ab_pct, na.rm = TRUE),
+    median_reads = stats::median(reads, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+    group_code = "All clinical",
+    group_label = "All clinical specimens"
+  )
+
+tx_prev <- dplyr::bind_rows(tx_prev_group, tx_prev_all) %>%
+  dplyr::left_join(tx_denom, by = c("group_code", "group_label")) %>%
+  dplyr::mutate(
+    prev_pct = 100 * n_specimens / N_specimens,
+    prev_patient_pct = 100 * n_patients / N_patients
+  ) %>%
+  dplyr::rowwise() %>%
+  dplyr::mutate(
+    ci = list(prop_ci(n_specimens, N_specimens))
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(
+    prev_lo = purrr::map_dbl(ci, "lo"),
+    prev_hi = purrr::map_dbl(ci, "hi")
+  ) %>%
+  dplyr::select(-ci)
+
+tx_prev <- tx_prev %>%
+  dplyr::left_join(
+    tx_label_lookup,
+    by = "Taxon_16S"
+  )
+
+
+tx_prev %>%
+  dplyr::filter(group_code == "All clinical") %>%
+  dplyr::arrange(dplyr::desc(prev_pct)) %>%
+  dplyr::select(
+    Taxon_16S, n_specimens, N_specimens, prev_pct,
+    n_patients, prev_patient_pct, median_rel_ab, median_reads
+  ) %>%
+  head(20)
+```
+
+## 6.2 Link expert Q1 adjudication to the original 16S detections
+
+The reviewer workbooks store a lineage-style taxon identifier, whereas the
+sequencing table stores genus/species assignments. Linking therefore uses the
+same specimen crosswalk and exact normalized lineage-suffix logic used in the
+decontamination analysis; cleaned display labels are not used as identifiers.
+
+```{r tx6-expert-link}
+
+# canonical specimen crosswalk
+
+sample_crosswalk_tx <- df_valpoly %>%
+  dplyr::transmute(
+    sample_label_key = sample_label_key_tx(sample_label),
+    SampleID_seq = stringr::str_trim(as.character(Sample))
+  ) %>%
+  dplyr::filter(
+    !is.na(sample_label_key), sample_label_key != "",
+    !is.na(SampleID_seq), SampleID_seq != ""
+  ) %>%
+  dplyr::distinct()
+
+crosswalk_conflict_tx <- sample_crosswalk_tx %>%
+  dplyr::count(sample_label_key, name = "n") %>%
+  dplyr::filter(n > 1)
+
+if (nrow(crosswalk_conflict_tx)) {
+  stop("Section 6: sample_label maps to more than one sequencing SampleID.")
+}
+
+raw_sample_ids_tx <- unique(as.character(tx_det$SampleID))
+
+expert_tx <- expert_q1 %>%
+  dplyr::transmute(
+    ExpertRow = dplyr::row_number(),
+    Expert_SampleID = stringr::str_trim(as.character(SampleID)),
+    sample_label = as.character(sample_label),
+    sample_label_key = sample_label_key_tx(sample_label),
+    Taxon_expert = as.character(Taxon),
+    Verdict_lab = dplyr::coalesce(as.character(Verdict), "Unresolved")
+  ) %>%
+  dplyr::left_join(
+    sample_crosswalk_tx,
+    by = "sample_label_key"
+  ) %>%
+  dplyr::mutate(
+    SampleID = dplyr::case_when(
+      Expert_SampleID %in% raw_sample_ids_tx ~ Expert_SampleID,
+      !is.na(SampleID_seq) ~ SampleID_seq,
+      TRUE ~ NA_character_
+    ),
+    expert_taxon_key = taxonomy_string_key_tx(Taxon_expert)
+  )
+
+expert_sample_unmapped_tx <- expert_tx %>%
+  dplyr::filter(is.na(SampleID))
+
+if (nrow(expert_sample_unmapped_tx)) {
+  print(
+    expert_sample_unmapped_tx %>%
+      dplyr::select(Expert_SampleID, sample_label, Taxon_expert) %>%
+      head(20)
+  )
+  stop(
+    "Section 6: expert records could not be mapped to sequencing SampleID."
+  )
+}
+
+# raw taxonomic lookup 
+
+tx_raw_lookup <- tx_det %>%
+  dplyr::transmute(
+    SampleID,
+    DetectionKey,
+    Taxon_16S,
+    Genus = as.character(Genus),
+    Species = as.character(Species),
+    reads,
+    rel_ab_pct,
+    specimen,
+    patient_key,
+    group_code,
+    group_label,
+    raw_suffix_key = taxonomy_string_key_tx(
+      paste(
+        dplyr::coalesce(as.character(Genus), ""),
+        dplyr::coalesce(as.character(Species), ""),
+        sep = "_"
+      )
+    )
+  ) %>%
+  dplyr::distinct()
+
+tx_expert_candidates <- expert_tx %>%
+  dplyr::inner_join(
+    tx_raw_lookup,
+    by = "SampleID",
+    relationship = "many-to-many"
+  ) %>%
+  dplyr::filter(
+    raw_suffix_key != "",
+    stringr::str_ends(expert_taxon_key, raw_suffix_key)
+  )
+
+tx_expert_match_count <- tx_expert_candidates %>%
+  dplyr::count(ExpertRow, name = "n_raw_matches")
+
+expert_tx <- expert_tx %>%
+  dplyr::left_join(tx_expert_match_count, by = "ExpertRow") %>%
+  dplyr::mutate(
+    n_raw_matches = dplyr::coalesce(n_raw_matches, 0L)
+  )
+
+
+tx_expert_ambiguous <- expert_tx %>%
+  dplyr::filter(n_raw_matches > 1)
+
+tx_expert_unmatched <- expert_tx %>%
+  dplyr::filter(n_raw_matches == 0)
+
+# Export ambiguous candidates for inspection
+if (nrow(tx_expert_ambiguous) > 0) {
+
+  ambiguous_candidates <- tx_expert_candidates %>%
+    dplyr::semi_join(
+      tx_expert_ambiguous,
+      by = "ExpertRow"
+    ) %>%
+    dplyr::select(
+      ExpertRow,
+      SampleID,
+      Taxon_expert,
+      Taxon_16S,
+      Genus,
+      Species,
+      DetectionKey
+    )
+
+  readr::write_tsv(
+    ambiguous_candidates,
+    file.path(
+      dir_tab,
+      "audit_section6_ambiguous_expert_taxa.tsv"
+    )
+  )
+}
+
+# Do not arbitrarily assign a broad expert taxon
+# to one of several raw sequencing detections.
+message(
+  "Section 6 linkage: ",
+  sum(expert_tx$n_raw_matches == 1),
+  " uniquely matched; ",
+  nrow(tx_expert_unmatched),
+  " unmatched; ",
+  nrow(tx_expert_ambiguous),
+  " ambiguous."
+)
+
+
+tx_expert_map <- tx_expert_candidates %>%
+  dplyr::semi_join(
+    expert_tx %>% dplyr::filter(n_raw_matches == 1),
+    by = "ExpertRow"
+  ) %>%
+  dplyr::select(
+    ExpertRow, SampleID, DetectionKey, Taxon_16S,
+    Genus, Species, reads, rel_ab_pct,
+    specimen, patient_key, group_code, group_label
+  )
+
+tx_exp <- expert_tx %>%
+  dplyr::left_join(
+    tx_expert_map,
+    by = c("ExpertRow", "SampleID")
+  )
+
+tx_link_report <- tx_exp %>%
+  dplyr::summarise(
+    n = dplyr::n(),
+    uniquely_matched = sum(n_raw_matches == 1),
+    unmatched = sum(n_raw_matches == 0),
+    match_rate = uniquely_matched / n
+  )
+
+tx_link_report
+
+stopifnot(
+  nrow(expert_tx) == 500L,
+  sum(expert_tx$n_raw_matches == 1) +
+    nrow(tx_expert_unmatched) +
+    nrow(tx_expert_ambiguous) == 500L
+)
+
+if (tx_link_report$match_rate < 0.90) {
+  print(
+    tx_expert_unmatched %>%
+      dplyr::select(Expert_SampleID, sample_label, SampleID, Taxon_expert) %>%
+      head(30)
+  )
+  stop(
+    sprintf(
+      "Only %.1f%% of expert taxon evaluations matched uniquely. Fix linkage first.",
+      100 * tx_link_report$match_rate
+    )
+  )
+}
+
+readr::write_tsv(
+  tx_expert_unmatched,
+  file.path(dir_tab, "audit_section6_unmatched_expert_taxa.tsv")
+)
+
+
+
+# Section 6.2 — Audited abundance-linkage recovery
+# Preserve tx_exp and the original exact-linkage results.
+# This creates a separate model-ready linkage object.
+#
+# Recovery is restricted to six reviewed specimen/taxon
+# combinations. The V. parvula correction is handled upstream
+# in the expert notebook.
+#
+# The P. vermicola evaluation is not assigned species-level
+# abundance from an unresolved Providencia_sp feature.
+
+recovery_plan_tx <- tibble::tribble(
+  ~SampleID,          ~target_genus,  ~rule,
+  "PolyM_NR_5702",    "Rahnella",     "unique_genus",
+  "PolyM_WR_3433",    "Pasteurella",  "genus_aggregate",
+  "PolyM_WR_3440",    "Pasteurella",  "unique_genus",
+  "PolyM_WR_3457",    "Pasteurella",  "genus_aggregate",
+  "PolyM_WR_7664",    "Escherichia",  "unresolved_feature",
+  "PolyM_WR_7782",    "Veillonella",  "unresolved_feature"
+)
+
+# Each recovery target must correspond to exactly one
+# currently unmatched expert evaluation.
+recovery_experts_tx <- tx_exp %>%
+  dplyr::filter(n_raw_matches == 0L) %>%
+  dplyr::inner_join(
+    recovery_plan_tx,
+    by = "SampleID",
+    relationship = "one-to-one"
+  ) %>%
+  dplyr::filter(
+    stringr::str_detect(
+      stringr::str_to_lower(Taxon_expert),
+      stringr::fixed(
+        stringr::str_to_lower(target_genus)
+      )
+    )
+  )
+
+stopifnot(
+  nrow(recovery_experts_tx) == 6L,
+  !anyDuplicated(recovery_experts_tx$ExpertRow),
+  setequal(
+    recovery_experts_tx$SampleID,
+    recovery_plan_tx$SampleID
+  )
+)
+
+# Identify original sequencing features allowed by each rule.
+recovery_features_tx <- tx_det %>%
+  dplyr::inner_join(
+    recovery_plan_tx,
+    by = "SampleID",
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::filter(
+    as.character(Genus_clean) == target_genus
+  ) %>%
+  dplyr::filter(
+    rule != "unresolved_feature" |
+      (
+        target_genus == "Escherichia" &
+          Species == "Escherichia_sp"
+      ) |
+      (
+        target_genus == "Veillonella" &
+          Species == "Veillonella_sp"
+      )
+  )
+
+# Count genuine raw features; do not call the aggregate
+# an individual ASV or an individual sequencing feature.
+recovery_counts_tx <- recovery_features_tx %>%
+  dplyr::group_by(
+    SampleID,
+    target_genus,
+    rule
+  ) %>%
+  dplyr::summarise(
+    n_source_features = dplyr::n_distinct(DetectionKey),
+    reads_recovered = sum(reads),
+    rel_ab_recovered = sum(rel_ab_pct),
+    source_species = paste(
+      sort(unique(as.character(Species))),
+      collapse = "; "
+    ),
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+    Taxon_16S_recovered = paste(target_genus, "sp.")
+  )
+
+# Validate the number of contributing raw taxonomic features
+expected_features_tx <- tibble::tribble(
+  ~SampleID,          ~expected,
+  "PolyM_NR_5702",    1L,
+  "PolyM_WR_3433",    3L,
+  "PolyM_WR_3440",    1L,
+  "PolyM_WR_3457",    2L,
+  "PolyM_WR_7664",    1L,
+  "PolyM_WR_7782",    1L
+)
+
+recovery_counts_tx <- recovery_counts_tx %>%
+  dplyr::left_join(
+    expected_features_tx,
+    by = "SampleID",
+    relationship = "one-to-one"
+  )
+
+
+
+# Verify the actual source taxa and abundance contributions
+recovery_review_tx <- recovery_features_tx %>%
+  dplyr::arrange(SampleID, Genus, Species) %>%
+  dplyr::select(
+    SampleID,
+    target_genus,
+    rule,
+    Genus,
+    Species,
+    DetectionKey,
+    reads,
+    rel_ab_pct
+  )
+
+print(recovery_review_tx, n = Inf, width = Inf)
+
+readr::write_tsv(
+  recovery_review_tx,
+  file.path(
+    dir_tab,
+    "audit_section6_recovery_source_features.tsv"
+  )
+)
+
+
+stopifnot(
+  nrow(recovery_counts_tx) == 6L,
+  all(recovery_counts_tx$n_source_features ==
+        recovery_counts_tx$expected),
+  all(is.finite(recovery_counts_tx$reads_recovered)),
+  all(is.finite(recovery_counts_tx$rel_ab_recovered))
+)
+
+# Attach recovered abundance to the specific expert rows.
+recovery_map_tx <- recovery_experts_tx %>%
+  dplyr::select(ExpertRow, SampleID, target_genus, rule) %>%
+  dplyr::left_join(
+    recovery_counts_tx %>%
+      dplyr::select(
+        SampleID,
+        target_genus,
+        rule,
+        n_source_features,
+        reads_recovered,
+        rel_ab_recovered,
+        Taxon_16S_recovered,
+        source_species
+      ),
+    by = c("SampleID", "target_genus", "rule"),
+    relationship = "one-to-one"
+  ) %>%
+  dplyr::rename(
+    recovery_method = rule
+  )
+
+stopifnot(
+  !anyNA(recovery_map_tx$reads_recovered),
+  !anyNA(recovery_map_tx$rel_ab_recovered)
+)
+
+# Keep one row per original expert evaluation.
+# n_raw_matches retains its ORIGINAL meaning and is not
+# artificially set to 1 for genus aggregates.
+tx_exp_model <- tx_exp %>%
+  dplyr::left_join(
+    recovery_map_tx %>%
+      dplyr::select(
+        ExpertRow,
+        recovery_method,
+        n_source_features,
+        reads_recovered,
+        rel_ab_recovered,
+        Taxon_16S_recovered,
+        target_genus
+      ),
+    by = "ExpertRow",
+    relationship = "one-to-one"
+  ) %>%
+  dplyr::mutate(
+    Taxon_16S = dplyr::coalesce(
+      Taxon_16S,
+      Taxon_16S_recovered
+    ),
+    reads = dplyr::coalesce(
+      reads,
+      reads_recovered
+    ),
+    rel_ab_pct = dplyr::coalesce(
+      rel_ab_pct,
+      rel_ab_recovered
+    ),
+    Genus = dplyr::coalesce(
+      Genus,
+      target_genus
+    ),
+    abundance_linked =
+      n_raw_matches == 1L |
+      !is.na(reads_recovered),
+    abundance_match_method = dplyr::case_when(
+      !is.na(recovery_method) ~ recovery_method,
+      n_raw_matches == 1L ~ "exact_taxonomy_suffix",
+      TRUE ~ "unlinked"
+    ),
+    n_source_features = dplyr::coalesce(
+      n_source_features,
+      dplyr::if_else(n_raw_matches == 1L, 1L, 0L)
+    )
+  ) %>%
+  dplyr::select(
+    -reads_recovered,
+    -rel_ab_recovered,
+    -Taxon_16S_recovered,
+    -target_genus,
+    -recovery_method
+  ) %>%
+  dplyr::left_join(
+    tx_sample_meta %>%
+      dplyr::select(
+        SampleID,
+        patient_key_meta = patient_key
+      ),
+    by = "SampleID",
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::mutate(
+    patient_key = dplyr::coalesce(
+      patient_key,
+      patient_key_meta
+    )
+  ) %>%
+  dplyr::select(-patient_key_meta)
+
+# Final reconciliation against original Q1 verdicts
+stopifnot(
+  nrow(tx_exp_model) == 500L,
+  !anyDuplicated(tx_exp_model$ExpertRow),
+  sum(tx_exp_model$Verdict_lab == "Pathogen") == 270L,
+  sum(tx_exp_model$Verdict_lab == "Contaminant") == 116L,
+  sum(tx_exp_model$Verdict_lab == "Unresolved") == 114L
+)
+
+linkage_summary_tx <- tx_exp_model %>%
+  dplyr::count(
+    Verdict_lab,
+    abundance_match_method,
+    name = "n"
+  )
+
+print(linkage_summary_tx, n = Inf)
+
+# Audit all recovered records, without changing original files.
+readr::write_tsv(
+  recovery_map_tx,
+  file.path(
+    dir_tab,
+    "audit_section6_abundance_linkage_recovery.tsv"
+  )
+)
+
+readr::write_tsv(
+  linkage_summary_tx,
+  file.path(
+    dir_tab,
+    "audit_section6_abundance_linkage_summary.tsv"
+  )
+)
+
+```
+
+## 6.3 Taxon-specific clinical interpretation
+
+```{r tx6-pathogen-fraction}
+tx_path <- tx_exp %>%
+  dplyr::filter(n_raw_matches == 1) %>%
+  dplyr::group_by(Taxon_16S) %>%
+  dplyr::summarise(
+    n_occ = dplyr::n(),
+    n_specimens = dplyr::n_distinct(SampleID),
+    n_patients = dplyr::n_distinct(patient_key),
+    n_pathogen = sum(Verdict_lab == "Pathogen"),
+    n_contaminant = sum(Verdict_lab == "Contaminant"),
+    n_unresolved = sum(Verdict_lab == "Unresolved"),
+    median_rel_ab = stats::median(rel_ab_pct, na.rm = TRUE),
+    median_reads = stats::median(reads, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::mutate(
+    n_resolved = n_pathogen + n_contaminant
+  ) %>%
+  dplyr::rowwise() %>%
+  dplyr::mutate(
+  path_ci = list(
+    if (n_resolved > 0) {
+      prop_ci(
+        n_pathogen,
+        n_resolved
+      )
+    } else {
+      list(
+        est = NA_real_,
+        lo = NA_real_,
+        hi = NA_real_
+      )
+    }
+  )
+) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(
+    path_pct = purrr::map_dbl(path_ci, "est"),
+    path_lo = purrr::map_dbl(path_ci, "lo"),
+    path_hi = purrr::map_dbl(path_ci, "hi"),
+    both_verdicts_observed = n_pathogen > 0 & n_contaminant > 0
+  ) %>%
+  dplyr::select(-path_ci) %>%
+  dplyr::arrange(dplyr::desc(n_resolved), dplyr::desc(path_pct))
+
+tx_path <- tx_path %>%
+  dplyr::left_join(
+    tx_label_lookup,
+    by = "Taxon_16S"
+  )
+
+
+tx_path %>%
+  dplyr::filter(n_resolved >= TX_MIN_OCC) %>%
+  dplyr::select(
+    Taxon_16S, n_resolved, n_pathogen, n_contaminant,
+    n_unresolved, path_pct, path_lo, path_hi,
+    both_verdicts_observed
+  )
+
+# Sensitivity analyses for taxon-specific pathogen fraction
+# Extreme-case bounds for unresolved adjudications:
+# lower = all unresolved are contaminants
+# upper = all unresolved are pathogens
+tx_path <- tx_path %>%
+  dplyr::mutate(
+    n_total_adjudicated =
+      n_resolved + n_unresolved,
+
+    path_pct_worst =
+      dplyr::if_else(
+        n_total_adjudicated > 0,
+        100 * n_pathogen / n_total_adjudicated,
+        NA_real_
+      ),
+
+    path_pct_best =
+      dplyr::if_else(
+        n_total_adjudicated > 0,
+        100 * (n_pathogen + n_unresolved) /
+          n_total_adjudicated,
+        NA_real_
+      ),
+
+    unresolved_fraction =
+      dplyr::if_else(
+        n_total_adjudicated > 0,
+        n_unresolved / n_total_adjudicated,
+        NA_real_
+      )
+  )
+
+
+# Patient-cluster bootstrap CI.
+# This retains all occurrences but resamples PATIENTS rather than pretending
+# repeated specimens from the same patient are independent.
+cluster_boot_pathogen_ci <- function(dat, B = 5000L) {
+
+  ids <- unique(dat$patient_key)
+  n_patients <- length(ids)
+
+  if (n_patients < 2L) {
+    return(
+      tibble::tibble(
+        n_patients_resolved = n_patients,
+        path_lo_cluster = NA_real_,
+        path_hi_cluster = NA_real_
+      )
+    )
+  }
+
+  boot <- replicate(
+    B,
+    {
+      sampled_ids <- sample(
+        ids,
+        size = n_patients,
+        replace = TRUE
+      )
+
+      x <- 0L
+      n <- 0L
+
+      for (id in sampled_ids) {
+
+        d <- dat[
+          dat$patient_key == id,
+          ,
+          drop = FALSE
+        ]
+
+        x <- x +
+          sum(d$Verdict_lab == "Pathogen")
+
+        n <- n + nrow(d)
+      }
+
+      100 * x / n
+    }
+  )
+
+  tibble::tibble(
+    n_patients_resolved = n_patients,
+    path_lo_cluster =
+      as.numeric(stats::quantile(
+        boot,
+        0.025,
+        na.rm = TRUE
+      )),
+    path_hi_cluster =
+      as.numeric(stats::quantile(
+        boot,
+        0.975,
+        na.rm = TRUE
+      ))
+  )
+}
+
+
+set.seed(20260921)
+
+tx_path_cluster <- tx_exp %>%
+  dplyr::filter(
+    n_raw_matches == 1,
+    Verdict_lab %in% c(
+      "Pathogen",
+      "Contaminant"
+    )
+  ) %>%
+  dplyr::group_by(Taxon_16S) %>%
+  dplyr::group_modify(
+    ~ cluster_boot_pathogen_ci(.x)
+  ) %>%
+  dplyr::ungroup()
+
+
+tx_path <- tx_path %>%
+  dplyr::left_join(
+    tx_path_cluster,
+    by = "Taxon_16S"
+  ) %>%
+  dplyr::mutate(
+    # use patient-cluster CI when estimable;
+    # otherwise retain the exact occurrence-level interval
+    path_lo_plot =
+      dplyr::coalesce(
+        path_lo_cluster,
+        path_lo
+      ),
+    path_hi_plot =
+      dplyr::coalesce(
+        path_hi_cluster,
+        path_hi
+      )
+  )
+```
+
+
+## 6.4 Does abundance influence pathogen classification?
+
+Relative abundance is the primary normalized abundance measure. Raw read count is
+analysed separately as a secondary measure. Both models account for repeated taxa
+within specimens and repeated occurrences of the same taxon using crossed random
+intercepts for specimen and taxon.
+
+```{r tx6-abundance-models}
+if (!requireNamespace("lme4", quietly = TRUE)) {
+  stop("Install package `lme4` before running Section 6 abundance models.")
+}
+
+tx_model_dat <- tx_exp %>%
+  dplyr::filter(
+    n_raw_matches == 1,
+    Verdict_lab %in% c("Pathogen", "Contaminant"),
+    is.finite(rel_ab_pct),
+    is.finite(reads)
+  ) %>%
+  dplyr::mutate(
+    is_pathogen = as.integer(Verdict_lab == "Pathogen"),
+    taxon_unit = Taxon_16S
+  )
+
+
+# Model-data integrity checks
+
+stopifnot(
+  !anyNA(tx_model_dat$SampleID),
+  !anyNA(tx_model_dat$Taxon_16S),
+  !anyNA(tx_model_dat$Verdict_lab),
+  all(tx_model_dat$rel_ab_pct >= 0),
+  all(tx_model_dat$reads >= 0)
+)
+
+# Each expert evaluation must contribute at most once
+stopifnot(
+  !anyDuplicated(tx_model_dat$ExpertRow)
+)
+
+cat(
+  "Model observations:", nrow(tx_model_dat), "\n",
+  "Specimens:", dplyr::n_distinct(tx_model_dat$SampleID), "\n",
+  "Taxa:", dplyr::n_distinct(tx_model_dat$Taxon_16S), "\n",
+  "Patients:", dplyr::n_distinct(tx_model_dat$patient_key), "\n"
+)
+
+print(
+  tx_model_dat %>%
+    dplyr::count(Verdict_lab)
+)
+
+
+tx_pseudo_rel <- {
+  pos <- tx_model_dat$rel_ab_pct[tx_model_dat$rel_ab_pct > 0]
+  if (length(pos)) min(pos, na.rm = TRUE) / 2 else 0.01
+}
+
+tx_model_dat <- tx_model_dat %>%
+  dplyr::mutate(
+    log10_rel = log10(rel_ab_pct + tx_pseudo_rel),
+    log10_reads = log10(reads + 1)
+  )
+
+tx_ctrl <- lme4::glmerControl(
+  optimizer = "bobyqa",
+  optCtrl = list(maxfun = 2e5)
+)
+
+tx_model_rel <- lme4::glmer(
+  is_pathogen ~ log10_rel + (1 | SampleID) + (1 | taxon_unit),
+  data = tx_model_dat,
+  family = stats::binomial,
+  control = tx_ctrl
+)
+
+tx_model_reads <- lme4::glmer(
+  is_pathogen ~ log10_reads + (1 | SampleID) + (1 | taxon_unit),
+  data = tx_model_dat,
+  family = stats::binomial,
+  control = tx_ctrl
+)
+
+# True specimen sequencing depth from the upstream phyloseq
+# count table. Do NOT reconstruct depth from reported detections.
+# it separately stores pathogen, contaminant and unresolved evaluations and calculates a pathogen fraction among resolved evaluations.
+tx_depth <- sample_depth %>%
+  dplyr::transmute(
+    SampleID = as.character(SampleID),
+    total_reads = as.numeric(total_reads)
+  )
+
+stopifnot(
+  !anyDuplicated(tx_depth$SampleID),
+  all(is.finite(tx_depth$total_reads)),
+  all(tx_depth$total_reads >= 0)
+)
+
+
+tx_model_dat <- tx_model_dat %>%
+  dplyr::left_join(
+    tx_depth,
+    by = "SampleID"
+  )
+
+if (anyNA(tx_model_dat$total_reads)) {
+  stop(
+    "Section 6: missing sequencing depth for one or more model specimens."
+  )
+}
+
+tx_model_dat <- tx_model_dat %>%
+  dplyr::mutate(
+    log10_depth =
+      log10(total_reads + 1)
+  )
+
+
+# Primary read-count model:
+# association of taxon reads with pathogen adjudication
+# conditional on total specimen sequencing depth.
+tx_model_reads_adj <- lme4::glmer(
+  is_pathogen ~
+    log10_reads +
+    log10_depth +
+    (1 | SampleID) +
+    (1 | taxon_unit),
+  data = tx_model_dat,
+  family = stats::binomial,
+  control = tx_ctrl
+)
+
+tx_extract_or <- function(model, term, label) {
+  cf <- stats::coef(summary(model))
+  b <- cf[term, "Estimate"]
+  se <- cf[term, "Std. Error"]
+
+  tibble::tibble(
+    Measure = label,
+    OR = exp(b),
+    CI_low = exp(b - 1.96 * se),
+    CI_high = exp(b + 1.96 * se),
+    p_value = cf[term, "Pr(>|z|)"],
+    singular = lme4::isSingular(model)
+  )
+}
+
+tx_abundance_or <- dplyr::bind_rows(
+
+  tx_extract_or(
+    tx_model_rel,
+    "log10_rel",
+    "Relative abundance (10-fold increase)"
+  ),
+
+  tx_extract_or(
+    tx_model_reads_adj,
+    "log10_reads",
+    "Taxon read count, depth-adjusted (10-fold increase)"
+  )
+)
+
+tx_abundance_summary <- tx_model_dat %>%
+  dplyr::group_by(Verdict_lab) %>%
+  dplyr::summarise(
+    n = dplyr::n(),
+    median_rel_ab = stats::median(rel_ab_pct),
+    q1_rel_ab = stats::quantile(rel_ab_pct, 0.25),
+    q3_rel_ab = stats::quantile(rel_ab_pct, 0.75),
+    median_reads = stats::median(reads),
+    q1_reads = stats::quantile(reads, 0.25),
+    q3_reads = stats::quantile(reads, 0.75),
+    .groups = "drop"
+  )
+
+  
+# Exploratory within-between decomposition: does abundance vary with the call
+# Is abundance associated with pathogen classification within the same taxon, or is the association mostly because inherently pathogenic taxa also tend to be more abundant?
+
+# Within-/between-taxon sensitivity analysis
+tx_model_wb_dat <- tx_model_dat %>%
+  dplyr::group_by(taxon_unit) %>%
+  dplyr::mutate(
+    log10_rel_taxon_mean =
+      mean(log10_rel),
+
+    log10_rel_within =
+      log10_rel -
+      log10_rel_taxon_mean
+  ) %>%
+  dplyr::ungroup()
+
+# answers: is higher abundance associated with a pathogen verdict for the same taxon, or is the apparent association mainly because taxa that tend to be pathogens also tend to occur at higher abundance?
+tx_model_within_between <- lme4::glmer(
+  is_pathogen ~
+    log10_rel_within +
+    log10_rel_taxon_mean +
+    (1 | SampleID) +
+    (1 | taxon_unit),
+  data = tx_model_wb_dat,
+  family = stats::binomial,
+  control = tx_ctrl
+)
+
+
+tx_within_between_or <- dplyr::bind_rows(
+
+  tx_extract_or(
+    tx_model_within_between,
+    "log10_rel_within",
+    "Within-taxon relative abundance (10-fold increase)"
+  ),
+
+  tx_extract_or(
+    tx_model_within_between,
+    "log10_rel_taxon_mean",
+    "Between-taxon mean relative abundance (10-fold increase)"
+  )
+)
+
+
+# Secondary / sensitivity abundance estimates
+tx_abundance_sensitivity <- dplyr::bind_rows(
+
+  tx_extract_or(
+    tx_model_reads,
+    "log10_reads",
+    "Raw read count, unadjusted"
+  ),
+
+  tx_extract_or(
+    tx_model_reads_adj,
+    "log10_depth",
+    "Total sequencing depth"
+  ),
+
+  tx_within_between_or
+)
+
+# Mixed-model diagnostics
+extract_model_diagnostics <- function(model, label) {
+
+  vc <- as.data.frame(
+    lme4::VarCorr(model)
+  )
+
+  tibble::tibble(
+    Model = label,
+
+    n_obs =
+      stats::nobs(model),
+
+    n_specimens =
+      unname(
+        lme4::ngrps(model)["SampleID"]
+      ),
+
+    n_taxa =
+      unname(
+        lme4::ngrps(model)["taxon_unit"]
+      ),
+
+    SD_specimen =
+      vc$sdcor[
+        vc$grp == "SampleID"
+      ][1],
+
+    SD_taxon =
+      vc$sdcor[
+        vc$grp == "taxon_unit"
+      ][1],
+
+    singular =
+      lme4::isSingular(model),
+
+    converged =
+      is.null(
+        model@optinfo$conv$lme4$messages
+      )
+  )
+}
+
+
+tx_model_diagnostics <- dplyr::bind_rows(
+
+  extract_model_diagnostics(
+    tx_model_rel,
+    "Relative abundance"
+  ),
+
+  extract_model_diagnostics(
+    tx_model_reads,
+    "Raw reads, unadjusted"
+  ),
+
+  extract_model_diagnostics(
+    tx_model_reads_adj,
+    "Raw reads, depth-adjusted"
+  ),
+
+  extract_model_diagnostics(
+    tx_model_within_between,
+    "Within/between relative abundance"
+  )
+)
+
+
+tx_abundance_or
+tx_abundance_sensitivity
+tx_within_between_or
+tx_model_diagnostics
+
+
+
+primary_model_check <- tx_model_diagnostics %>%
+  dplyr::filter(
+    Model %in% c(
+      "Relative abundance",
+      "Raw reads, depth-adjusted"
+    )
+  )
+
+if (
+  any(!primary_model_check$converged) ||
+    any(primary_model_check$singular)
+) {
+  stop(
+  "Primary Section 6 abundance model is singular or did not converge. ",
+  "Do not interpret abundance results."
+)
+}
+
+
+writexl::write_xlsx(
+  list(
+
+    primary_odds_ratios =
+      tx_abundance_or,
+
+    sensitivity_odds_ratios =
+      tx_abundance_sensitivity,
+
+    within_between_sensitivity =
+      tx_within_between_or,
+
+    model_diagnostics =
+      tx_model_diagnostics,
+
+    abundance_summary =
+      tx_abundance_summary,
+
+    model_data =
+      tx_model_dat
+  ),
+
+  file.path(
+    dir_tab,
+    "TableS_abundance_clinical_relevance.xlsx"
+  )
+)
+```
+
+### Table 4. Taxonomic landscape and clinical adjudication
+
+```{r tx6-table4}
+tx_table4_base <- tx_prev %>%
+
+  dplyr::filter(
+    group_code == "All clinical"
+  ) %>%
+
+  dplyr::select(
+    Taxon_16S,
+    Taxon_display,
+    n_specimens,
+    N_specimens,
+    prev_pct,
+    n_patients,
+    median_rel_ab,
+    median_reads
+  ) %>%
+
+  dplyr::left_join(
+
+    tx_path %>%
+      dplyr::select(
+        Taxon_16S,
+        n_occ,
+        n_resolved,
+        n_pathogen,
+        n_contaminant,
+        n_unresolved,
+
+        path_pct,
+
+        # Patient-cluster CI used for reporting
+        path_lo_plot,
+        path_hi_plot,
+
+        # Sensitivity to unresolved calls
+        path_pct_worst,
+        path_pct_best,
+        unresolved_fraction
+      ),
+
+    by = "Taxon_16S"
+  ) %>%
+
+  dplyr::mutate(
+
+    dplyr::across(
+      c(
+        n_occ,
+        n_resolved,
+        n_pathogen,
+        n_contaminant,
+        n_unresolved
+      ),
+      ~ tidyr::replace_na(
+        .x,
+        0L
+      )
+    ),
+
+    Detection = sprintf(
+      "%d/%d (%.1f%%)",
+      n_specimens,
+      N_specimens,
+      prev_pct
+    ),
+
+    # Avoid displaying unstable percentages from n = 1–2
+    Pathogen =
+      dplyr::case_when(
+
+        n_resolved >= 3 ~
+          sprintf(
+            "%d/%d (%.1f%%; 95%% CI %.1f–%.1f)",
+            n_pathogen,
+            n_resolved,
+            path_pct,
+            path_lo_plot,
+            path_hi_plot
+          ),
+
+        n_resolved > 0 ~
+          sprintf(
+            "%d/%d (estimate not shown)",
+            n_pathogen,
+            n_resolved
+          ),
+
+        TRUE ~ "—"
+      ),
+
+    Contaminant =
+      dplyr::case_when(
+
+        n_resolved >= 3 ~
+          sprintf(
+            "%d/%d (%.1f%%)",
+            n_contaminant,
+            n_resolved,
+            100 *
+              n_contaminant /
+              n_resolved
+          ),
+
+        n_resolved > 0 ~
+          sprintf(
+            "%d/%d (estimate not shown)",
+            n_contaminant,
+            n_resolved
+          ),
+
+        TRUE ~ "—"
+      ),
+
+    `Median relative abundance, %` =
+      sprintf(
+        "%.2f",
+        median_rel_ab
+      ),
+
+    `Median raw reads` =
+      sprintf(
+        "%.0f",
+        median_reads
+      )
+  ) %>%
+
+  dplyr::filter(
+    n_specimens >= TX_TABLE_MIN_SPEC |
+      n_resolved >= TX_MIN_OCC
+  ) %>%
+
+  dplyr::arrange(
+    dplyr::desc(n_specimens),
+    dplyr::desc(n_resolved)
+  )
+
+Table4_submission_df <- tx_table4_base %>%
+  dplyr::select(
+    Taxon = Taxon_display,
+    `Detected specimens, n/N (%)` = Detection,
+    `Patients, n` = n_patients,
+    `Adjudicated occurrences, n` = n_occ,
+    `Pathogen, n/N (%, 95% CI)` = Pathogen,
+    `Contaminant, n/N (%)` = Contaminant,
+    `Unresolved, n` = n_unresolved,
+    `Median relative abundance, %`,
+    `Median raw reads`
+  )
+
+Table4_notes <- tibble::tibble(
+  Item = c("Title", "Notes"),
+  Text = c(
+    "Table 4. Taxa detected by 16S rRNA gene sequencing and their clinical adjudication",
+
+    paste0(
+      "Detection prevalence uses clinical specimens with retained 16S reads as ",
+      "the denominator. Pathogen and contaminant proportions use resolved Q1 ",
+      "adjudications. For taxa with at least three resolved evaluations, 95% ",
+      "confidence intervals account for patient-level clustering by bootstrap ",
+      "where estimable. Unresolved evaluations are reported separately and were ",
+      "additionally evaluated using extreme-case sensitivity bounds. Estimates ",
+      "are not displayed for taxa with fewer than three resolved evaluations. ",
+      "Frequencies describe this diagnostically enriched study series and are not ",
+      "population prevalence estimates."
+    )
+  )
+)
+
+writexl::write_xlsx(
+  list(
+    `Table 4` = Table4_submission_df,
+    `Caption and notes` = Table4_notes
+  ),
+  file.path(
+    dir_cmi_main,
+    "Table4_taxa_clinical_adjudication.xlsx"
+  )
+)
+
+# Manuscript-facing table
+Table4_taxa <- tx_table4_base %>%
+
+  dplyr::select(
+
+    `Taxon` =
+      Taxon_display,
+
+    `Detected specimens, n/N (%)` =
+      Detection,
+
+    `Patients, n` =
+      n_patients,
+
+    `Adjudicated occurrences, n` =
+      n_occ,
+
+    `Pathogen, n/N (%, 95% CI)` =
+      Pathogen,
+
+    `Expert-classified likely contaminant, n/N (%)` =
+      Contaminant,
+
+    `Unresolved, n` =
+      n_unresolved,
+
+    `Median relative abundance, %`,
+
+    `Median raw reads`
+  ) %>%
+
+  gt::gt() %>%
+
+  gt::tab_header(
+    title =
+      "Table 4. Taxa detected by 16S rRNA gene sequencing and their clinical adjudication"
+  ) %>%
+
+  gt::tab_source_note(
+    gt::md(
+      paste0(
+        "Detection prevalence uses clinical specimens with retained 16S reads as denominator. ",
+        "Pathogen and contaminant proportions use resolved Q1 adjudications. ",
+        "For taxa with at least three resolved evaluations, 95% intervals account for ",
+        "patient-level clustering by bootstrap where estimable. ",
+        "Unresolved evaluations are reported separately and were additionally evaluated ",
+        "using extreme-case sensitivity bounds. Estimates are not displayed for taxa with ",
+        "fewer than three resolved evaluations. Frequencies describe this diagnostically ",
+        "enriched study series and are not population prevalence estimates."
+      )
+    )
+  ) %>%
+
+  gt::tab_options(
+    table.font.size =
+      gt::px(15),
+
+    data_row.padding =
+      gt::px(3),
+
+    heading.align =
+      "left"
+  )
+
+
+Table4_taxa
+
+# TABLE 4 — review/manuscript-facing versions
+gt::gtsave(
+  Table4_taxa,
+  filename = "Table4_taxa_clinical_adjudication.pdf",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  Table4_taxa,
+  filename = "Table4_taxa_clinical_adjudication.png",
+  path = dir_cmi_review,
+  zoom = 3,
+  expand = 8
+)
+
+# Full source data
+writexl::write_xlsx(
+  list(
+
+    Table4 =
+      tx_table4_base,
+
+    prevalence_by_group =
+      tx_prev,
+
+    expert_linkage =
+      tx_link_report,
+
+    unmatched_expert_taxa =
+      tx_expert_unmatched,
+
+    taxon_adjudication =
+      tx_path,
+
+    model_diagnostics =
+      tx_model_diagnostics,
+
+    abundance_primary =
+      tx_abundance_or,
+
+    abundance_sensitivity =
+      tx_abundance_sensitivity,
+
+    unresolved_bounds =
+      tx_path %>%
+      dplyr::select(
+        Taxon_16S,
+        Taxon_display,
+        n_resolved,
+        n_unresolved,
+        path_pct,
+        path_pct_worst,
+        path_pct_best,
+        unresolved_fraction
+      )
+  ),
+
+  file.path(
+    dir_cmi_source,
+    "Table4_taxonomic_landscape_source_data.xlsx"
+  )
+)
+```
+
+# TABLE S5
+# Clinical interpretation and abundance of selected taxa
+
+```{r tx6-tableS5}
+
+# Clinically selected taxa requested for focused reporting.
+# Keep exact species/genus-level calls separate; do not collapse
+# species-unresolved labels into species-level taxa.
+
+S5_SELECTED_TAXA <- c(
+  # Enterobacterales
+  "Escherichia sp.",
+  "Klebsiella pneumoniae",
+  "Klebsiella sp.",
+  "Enterobacter sp.",
+
+  # Staphylococci
+  "Staphylococcus aureus",
+  "Staphylococcus sp.",
+
+  # Pseudomonas
+  "Pseudomonas aeruginosa",
+  "Pseudomonas sp.",
+
+  # Streptococci
+  "Streptococcus dysgalactiae",
+  "Streptococcus pyogenes",
+  "Streptococcus agalactiae",
+  "Streptococcus intermedius",
+  "Streptococcus sp.",
+
+  # Anaerobes / clinically relevant oral or mucosal taxa
+  "Fusobacterium nucleatum",
+  "Prevotella sp.",
+  "Bacteroides vulgatus",
+  "Finegoldia magna",
+  "Veillonella dispar",
+  "Parvimonas micra"
+)
+
+# Audit: selected taxa must correspond to publication labels
+s5_available_taxa <- tx_label_lookup %>%
+  dplyr::distinct(
+    Taxon_16S,
+    Taxon_display
+  )
+
+s5_missing <- setdiff(
+  S5_SELECTED_TAXA,
+  s5_available_taxa$Taxon_display
+)
+
+if (length(s5_missing)) {
+  message(
+    "Table S5: selected taxa not present in the dataset: ",
+    paste(s5_missing, collapse = ", ")
+  )
+}
+
+# Detection prevalence
+# Denominator = clinical specimens with retained 16S reads
+s5_prev <- tx_prev %>%
+  dplyr::filter(
+    group_code == "All clinical",
+    Taxon_display %in% S5_SELECTED_TAXA
+  ) %>%
+  dplyr::select(
+    Taxon_16S,
+    Taxon_display,
+    n_specimens,
+    N_specimens,
+    prev_pct
+  )
+
+# Expert adjudication counts
+s5_adj <- tx_path %>%
+
+  dplyr::filter(
+    Taxon_display %in%
+      S5_SELECTED_TAXA
+  ) %>%
+
+  dplyr::mutate(
+
+    pathogen_pct =
+      dplyr::if_else(
+        n_resolved > 0,
+        100 * n_pathogen / n_resolved,
+        NA_real_
+      ),
+
+    contaminant_pct =
+      dplyr::if_else(
+        n_resolved > 0,
+        100 * n_contaminant / n_resolved,
+        NA_real_
+      )
+  ) %>%
+
+  dplyr::select(
+    Taxon_16S,
+    Taxon_display,
+    n_resolved,
+    n_pathogen,
+    pathogen_pct,
+    n_contaminant,
+    contaminant_pct,
+    n_unresolved
+  )
+
+
+# Median relative abundance stratified by final Q1 verdict
+# Only uniquely linked taxon-occurrence evaluations are used,
+# because abundance is defined on the corresponding 16S detection.
+s5_abundance <- tx_exp %>%
+
+  dplyr::filter(
+    n_raw_matches == 1,
+    Verdict_lab %in%
+      c(
+        "Pathogen",
+        "Contaminant"
+      )
+  ) %>%
+
+  dplyr::left_join(
+    tx_label_lookup %>%
+      dplyr::distinct(
+        Taxon_16S,
+        Taxon_display
+      ),
+    by = "Taxon_16S"
+  ) %>%
+
+  dplyr::filter(
+    Taxon_display %in%
+      S5_SELECTED_TAXA
+  ) %>%
+
+  dplyr::group_by(
+    Taxon_16S,
+    Taxon_display,
+    Verdict_lab
+  ) %>%
+
+  dplyr::summarise(
+    median_rel_ab =
+      stats::median(
+        rel_ab_pct,
+        na.rm = TRUE
+      ),
+    .groups = "drop"
+  ) %>%
+
+  tidyr::pivot_wider(
+    names_from = Verdict_lab,
+    values_from = median_rel_ab,
+    names_prefix = "median_rel_ab_"
+  )
+
+# Assemble Table S5
+TableS5_df <- s5_prev %>%
+
+  dplyr::full_join(
+    s5_adj,
+    by = c(
+      "Taxon_16S",
+      "Taxon_display"
+    )
+  ) %>%
+
+  dplyr::left_join(
+    s5_abundance,
+    by = c(
+      "Taxon_16S",
+      "Taxon_display"
+    )
+  ) %>%
+
+  dplyr::mutate(
+
+    dplyr::across(
+      c(
+        n_resolved,
+        n_pathogen,
+        n_contaminant,
+        n_unresolved
+      ),
+      ~ tidyr::replace_na(.x, 0L)
+    ),
+
+    `Specimens detected, n (%)` =
+      sprintf(
+        "%d/%d (%.1f%%)",
+        n_specimens,
+        N_specimens,
+        prev_pct
+      ),
+
+    `Resolved Q1, n` =
+      n_resolved,
+
+    `Pathogen, n (%)` =
+      dplyr::if_else(
+        n_resolved > 0,
+        sprintf(
+          "%d (%.1f%%)",
+          n_pathogen,
+          pathogen_pct
+        ),
+        "—"
+      ),
+
+    `Expert-classified likely contaminant, n (%)` =
+      dplyr::if_else(
+        n_resolved > 0,
+        sprintf(
+          "%d (%.1f%%)",
+          n_contaminant,
+          contaminant_pct
+        ),
+        "—"
+      ),
+
+    `Unresolved, n` =
+      n_unresolved,
+
+    `Median relative abundance when pathogen, %` =
+      dplyr::if_else(
+        is.finite(
+          median_rel_ab_Pathogen
+        ),
+        sprintf(
+          "%.2f",
+          median_rel_ab_Pathogen
+        ),
+        "—"
+      ),
+
+    `Median relative abundance when contaminant, %` =
+      dplyr::if_else(
+        is.finite(
+          median_rel_ab_Contaminant
+        ),
+        sprintf(
+          "%.2f",
+          median_rel_ab_Contaminant
+        ),
+        "—"
+      )
+  ) %>%
+
+  dplyr::mutate(
+    Taxon_display =
+      factor(
+        Taxon_display,
+        levels = S5_SELECTED_TAXA
+      )
+  ) %>%
+
+  dplyr::arrange(
+    Taxon_display
+  ) %>%
+
+  dplyr::transmute(
+
+    Taxon =
+      as.character(
+        Taxon_display
+      ),
+
+    `Specimens detected, n (%)`,
+
+    `Resolved Q1, n`,
+
+    `Pathogen, n (%)`,
+
+    `Expert-classified likely contaminant, n (%)`,
+
+    `Unresolved, n`,
+
+    `Median relative abundance when pathogen, %`,
+
+    `Median relative abundance when contaminant, %`
+  )
+
+
+TableS5_df
+
+TableS5 <- TableS5_df %>%
+
+  gt::gt() %>%
+
+  gt::tab_header(
+    title =
+      "Table S5. Clinical interpretation and abundance of selected 16S-detected taxa"
+  ) %>%
+
+  gt::tab_source_note(
+    gt::md(
+      paste0(
+  "Detection prevalence is calculated among clinical specimens with retained ",
+  "16S reads. Pathogen and contaminant percentages use resolved Q1 evaluations ",
+  "that could be uniquely linked to the corresponding 16S detection as denominators. ",
+  "Median relative abundance is calculated separately among uniquely linked ",
+  "detections adjudicated as pathogen or contaminant; '—' indicates that no observation was available ",
+  "for that verdict."
+)
+    )
+  ) %>%
+
+  gt::tab_options(
+    table.font.size = gt::px(14),
+    data_row.padding = gt::px(3),
+    heading.align = "left"
+  )
+
+
+TableS5
+
+writexl::write_xlsx(
+  list(
+    TableS5 = TableS5_df
+  ),
+  file.path(
+    dir_tab,
+    "TableS5_selected_taxa_clinical_interpretation.xlsx"
+  )
+)
+
+
+gt::gtsave(
+  TableS5,
+  filename =
+    "TableS5_selected_taxa_clinical_interpretation.png",
+  path = dir_fig,
+  zoom = 2.5,
+  expand = 8
+)
+
+
+gt::gtsave(
+  TableS5,
+  filename =
+    "TableS5_selected_taxa_clinical_interpretation.pdf",
+  path = dir_fig
+)
+
+```
+
+### Figure 5. Taxonomic landscape and determinants of clinical relevance
+
+```{r tx6-figure5, fig.width=7.09, fig.height=6.3}
+
+# Publication taxon labels
+# Keep Taxon_16S as the internal analytical identifier.
+# Taxon_display is used ONLY for plotting.
+
+if (!exists("tx_label_lookup")) {
+  stop(
+    "Figure 5 requires `tx_label_lookup`. ",
+    "Create the publication-label lookup before this chunk."
+  )
+}
+
+tx_display_labels <- tx_label_lookup %>%
+  dplyr::distinct(
+    Taxon_16S,
+    Taxon_display
+  ) %>%
+  tibble::deframe()
+
+taxon_display_fun <- function(x) {
+
+  y <- unname(
+    tx_display_labels[
+      as.character(x)
+    ]
+  )
+
+  y[
+    is.na(y) |
+      y == ""
+  ] <- as.character(x)[
+    is.na(y) |
+      y == ""
+  ]
+
+  y
+}
+
+# PANEL A
+# Most frequently detected taxa
+
+fig5a_taxa <- tx_prev %>%
+  dplyr::filter(
+    group_code == "All clinical"
+  ) %>%
+  dplyr::arrange(
+    dplyr::desc(prev_pct)
+  ) %>%
+  dplyr::slice_head(
+    n = TX_FIG5_N_SHOW
+  ) %>%
+  dplyr::pull(
+    Taxon_16S
+  )
+
+fig5a_order <- tx_prev %>%
+  dplyr::filter(
+    group_code == "All clinical",
+    Taxon_16S %in% fig5a_taxa
+  ) %>%
+  dplyr::arrange(
+    prev_pct
+  ) %>%
+  dplyr::pull(
+    Taxon_16S
+  )
+
+fig5a_overall <- tx_prev %>%
+  dplyr::filter(
+    group_code == "All clinical",
+    Taxon_16S %in% fig5a_order
+  ) %>%
+  dplyr::mutate(
+    Taxon_16S = factor(
+      Taxon_16S,
+      levels = fig5a_order
+    )
+  )
+
+fig5a_groups <- tx_prev %>%
+  dplyr::filter(
+    group_code %in% tx_clinical_groups,
+    Taxon_16S %in% fig5a_order
+  ) %>%
+  dplyr::mutate(
+    Taxon_16S = factor(
+      Taxon_16S,
+      levels = fig5a_order
+    ),
+    group_code = factor(
+      group_code,
+      levels = tx_clinical_groups
+    )
+  )
+
+# Add denominators to legend labels
+fig5a_group_lab <- tx_denom %>%
+  dplyr::filter(
+    group_code %in% tx_clinical_groups
+  ) %>%
+  dplyr::mutate(
+    lab = sprintf(
+      "%s (n=%d)",
+      group_code,
+      N_specimens
+    )
+  ) %>%
+  dplyr::select(
+    group_code,
+    lab
+  ) %>%
+  tibble::deframe()
+
+
+p5a <- ggplot2::ggplot(
+  fig5a_overall,
+  ggplot2::aes(
+    y = Taxon_16S
+  )
+) +
+
+  # Overall prevalence
+  ggplot2::geom_col(
+    ggplot2::aes(
+      x = prev_pct
+    ),
+    fill = "grey88",
+    width = 0.72
+  ) +
+
+  # Overall exact CI
+  ggplot2::geom_segment(
+    ggplot2::aes(
+      x = prev_lo,
+      xend = prev_hi,
+      yend = Taxon_16S
+    ),
+    colour = "grey50",
+    linewidth = 0.35
+  ) +
+
+  # Descriptive prevalence by study group
+  ggplot2::geom_point(
+    data = fig5a_groups,
+    ggplot2::aes(
+      x = prev_pct,
+      colour = group_code
+    ),
+    position = ggplot2::position_jitter(
+      width = 0,
+      height = 0.10,
+      seed = 20260922
+    ),
+    size = 1.45,
+    alpha = 0.90
+  ) +
+
+  ggplot2::scale_y_discrete(
+    labels = taxon_display_fun
+  ) +
+
+  ggplot2::scale_colour_manual(
+    values =
+      TX_GROUP_COL[
+        tx_clinical_groups
+      ],
+    labels =
+      fig5a_group_lab[
+        tx_clinical_groups
+      ],
+    name = "Study group"
+  ) +
+
+  ggplot2::labs(
+    x = "Specimens with taxon detected, %",
+    y = NULL,
+    title = "Taxonomic landscape",
+    subtitle =
+      paste0(
+        "Grey bars: overall prevalence (95% CI); ",
+        "points: descriptive prevalence by study group"
+      )
+  ) +
+
+  tx_theme() +
+
+  ggplot2::theme(
+    legend.position = "bottom",
+    legend.box = "horizontal",
+    axis.text.y =
+      ggplot2::element_text(
+        face = "italic",
+        size = 7
+      ),
+    plot.margin =
+      ggplot2::margin(
+        6, 10, 6, 6
+      )
+  ) +
+
+  ggplot2::guides(
+    colour =
+      ggplot2::guide_legend(
+        nrow = 2,
+        byrow = TRUE
+      )
+  )
+
+# PANEL B
+# Taxon-specific pathogen fraction
+
+fig5b_dat <- tx_path %>%
+  dplyr::filter(
+    n_resolved >= TX_MIN_OCC
+  ) %>%
+  dplyr::arrange(
+    path_pct,
+    n_resolved
+  ) %>%
+  dplyr::mutate(
+    Taxon_16S = factor(
+      Taxon_16S,
+      levels = unique(Taxon_16S)
+    ),
+
+    Verdict_pattern =
+      dplyr::if_else(
+        both_verdicts_observed,
+        "Both verdicts observed",
+        "Single verdict direction"
+      )
+  )
+
+p5b <- ggplot2::ggplot(
+  fig5b_dat,
+  ggplot2::aes(
+    x = path_pct,
+    y = Taxon_16S
+  )
+) +
+
+  ggplot2::geom_vline(
+    xintercept = 50,
+    linetype = "dashed",
+    colour = "grey65",
+    linewidth = 0.3
+  ) +
+
+  # Patient-cluster bootstrap CI when estimable
+  ggplot2::geom_segment(
+    ggplot2::aes(
+      x = path_lo_plot,
+      xend = path_hi_plot,
+      yend = Taxon_16S
+    ),
+    colour = "grey40",
+    linewidth = 0.45
+  ) +
+
+  ggplot2::geom_point(
+    ggplot2::aes(
+      shape = Verdict_pattern
+    ),
+    size = 2.1,
+    colour = "#7F0000"
+  ) +
+
+  ggplot2::geom_text(
+    ggplot2::aes(
+      x = 102,
+      label = sprintf(
+        "%d/%d",
+        n_pathogen,
+        n_resolved
+      )
+    ),
+    hjust = 0,
+    size = 2.15,
+    colour = "grey25"
+  ) +
+
+  ggplot2::scale_y_discrete(
+    labels = taxon_display_fun
+  ) +
+
+  ggplot2::scale_shape_manual(
+    values = c(
+      "Both verdicts observed" = 16,
+      "Single verdict direction" = 1
+    ),
+    name = NULL
+  ) +
+
+  ggplot2::scale_x_continuous(
+    limits = c(0, 116),
+    breaks = c(
+      0, 25, 50, 75, 100
+    ),
+    expand =
+      ggplot2::expansion(
+        mult = c(0, 0)
+      )
+  ) +
+
+  ggplot2::labs(
+    x =
+      "Resolved adjudications classified as pathogen, %",
+    y = NULL,
+    title =
+      "Taxon-specific clinical interpretation",
+    subtitle =
+      "95% patient-cluster bootstrap CIs where estimable"
+  ) +
+
+  tx_theme() +
+
+  ggplot2::theme(
+    legend.position = "bottom",
+    axis.text.y =
+      ggplot2::element_text(
+        face = "italic",
+        size = 7
+      ),
+    plot.margin =
+      ggplot2::margin(
+        6, 14, 6, 6
+      )
+  )
+
+
+# PANEL C
+# Adjusted abundance associations
+
+# At this point tx_abundance_or should contain:
+#   1. relative abundance
+#   2. depth-adjusted taxon read count
+
+fig5c_dat <- tx_abundance_or %>%
+  dplyr::mutate(
+    Measure = factor(
+      Measure,
+      levels = rev(Measure)
+    )
+  )
+
+
+p5c <- ggplot2::ggplot(
+  fig5c_dat,
+  ggplot2::aes(
+    x = OR,
+    y = Measure
+  )
+) +
+
+  ggplot2::geom_vline(
+    xintercept = 1,
+    linetype = "dashed",
+    colour = "grey55",
+    linewidth = 0.35
+  ) +
+
+  ggplot2::geom_segment(
+    ggplot2::aes(
+      x = CI_low,
+      xend = CI_high,
+      yend = Measure
+    ),
+    linewidth = 0.55,
+    colour = "grey35"
+  ) +
+
+  ggplot2::geom_point(
+    size = 2.4,
+    colour = "#2166AC"
+  ) +
+
+  ggplot2::scale_x_log10() +
+
+  ggplot2::scale_y_discrete(
+    labels = function(x) {
+      stringr::str_wrap(
+        x,
+        width = 29
+      )
+    }
+  ) +
+
+  ggplot2::labs(
+    x =
+      "Odds ratio for pathogen adjudication (95% CI)",
+    y = NULL,
+    title = "Association with abundance",
+    subtitle =
+      paste0(
+        "Mixed-effects models; specimen and taxon ",
+        "random intercepts"
+      )
+  ) +
+
+  tx_theme() +
+
+  ggplot2::theme(
+    axis.text.y =
+      ggplot2::element_text(
+        size = 7.3
+      ),
+    plot.margin =
+      ggplot2::margin(
+        6, 12, 6, 10
+      )
+  )
+
+# Assemble Figure 5
+Figure5_taxa <-
+  p5a /
+  (
+    (p5b | p5c) +
+      patchwork::plot_layout(
+        widths = c(
+          1.35,
+          1
+        )
+      )
+  ) +
+  patchwork::plot_layout(
+    heights = c(
+      1.15,
+      1
+    )
+  ) +
+  patchwork::plot_annotation(
+    tag_levels = "A"
+  )
+Figure5_taxa
+
+# Save Figure 5
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure5_taxonomic_landscape.pdf"
+  ),
+  Figure5_taxa,
+  width = 190,
+  height = 165,
+  units = "mm",
+  device = grDevices::cairo_pdf
+)
+
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure5_taxonomic_landscape.png"
+  ),
+  Figure5_taxa,
+  width = 260,
+  height = 200,
+  units = "mm",
+  dpi = 600,
+  bg = "white"
+)
+
+# Source data
+writexl::write_xlsx(
+  list(
+    Figure5A_overall =
+      fig5a_overall,
+    Figure5A_groups =
+      fig5a_groups,
+    Figure5B_taxon_adjudication =
+      fig5b_dat,
+    Figure5C_abundance_OR =
+      fig5c_dat
+  ),
+  file.path(
+    dir_cmi_source,
+    "Figure5_source_data.xlsx"
+  )
+)
+```
+
+## 6.5 Export bridge for Section 7
+
+Section 7 is maintained in a separate R Markdown. This bridge contains only the
+objects needed to analyse body-site distribution and infection-complexity changes.
+
+```{r tx6-export-bridge}
+SECTION6_BRIDGE <- file.path(
+  dir_tab,
+  "VALPOLY_section6_taxa_clinical_bridge.rds"
+)
+
+
+# SECTION 6 — FINAL VALIDATION BEFORE BRIDGE EXPORT
+stopifnot(
+  !anyDuplicated(tx_sample_meta$SampleID),
+
+  setequal(
+    tx_sample_meta$SampleID,
+    tx6_clinical_metadata$SampleID
+  ),
+
+  setequal(
+    tx_universe$SampleID,
+    tx6_annotated$SampleID
+  ),
+
+  !anyDuplicated(tx_exp$ExpertRow),
+
+  !anyDuplicated(tx_exp_model$ExpertRow),
+
+  nrow(tx_exp) == nrow(tx_exp_model),
+
+  all(
+    tx_exp$Verdict_lab[
+      match(tx_exp_model$ExpertRow, tx_exp$ExpertRow)
+    ] == tx_exp_model$Verdict_lab
+  ),
+
+  all(
+    tx_prev$n_specimens <= tx_prev$N_specimens
+  ),
+
+  all(
+    tx_model_diagnostics$converged
+  ),
+
+  !any(
+    tx_model_diagnostics$singular
+  )
+)
+
+# Report the complete population audit
+cat(
+  "\nSECTION 6 FINAL AUDIT\n",
+  "Clinical specimens:", nrow(tx_sample_meta), "\n",
+  "Retained-read specimens:", nrow(tx_universe), "\n",
+  "Expert evaluations:", nrow(tx_exp), "\n",
+  "Uniquely matched expert evaluations:",
+  sum(tx_exp$n_raw_matches == 1), "\n",
+  "Abundance-linked expert evaluations:",
+  sum(tx_exp_model$abundance_linked, na.rm = TRUE), "\n",
+  "Abundance-model observations:",
+  nrow(tx_model_dat), "\n"
+)
+
+
+
+saveRDS(
+  list(
+    tx_exp = tx_exp,
+    tx_exp_model = tx_exp_model,
+    # tx_sample_meta = tx_sample_meta,
+    # tx_det_display = tx_det_display,
+    tx_sample_meta = tx_sample_meta,
+# Original 16S assignments for exact taxon-level analyses
+tx_det = tx_det,
+# Aggregated labels retained for existing descriptive analyses
+tx_det_display = tx_det_display,
+    tx_prev = tx_prev,
+    tx_path = tx_path,
+    tx_link_report = tx_link_report,
+    tx_abundance_or = tx_abundance_or,
+    tx_within_between_or = tx_within_between_or,
+    tx_label_lookup = tx_label_lookup,
+    tx_model_diagnostics = tx_model_diagnostics,
+
+    # Final specimen annotations for downstream analyses
+    tx_specimen_context = tx_sample_meta %>%
+      dplyr::select(
+        SampleID,
+        sample_label,
+        Patient,
+        group_code,
+        Type_of_sample_original,
+        Type_of_sample_final,
+        Sample_category_final,
+        Sample_site_final,
+        classification_source
+      )
+  ),
+  file = SECTION6_BRIDGE
+)
+
+message("Section 6 bridge written to: ", SECTION6_BRIDGE)
+```
+
+
+# Publication tables — Section 6
+
+```{r}
+
+# PNGs are useful for review / manuscript assembly.
+# Keep the XLSX/source-data exports as the reproducible originals.
+
+if (!requireNamespace("gt", quietly = TRUE)) {
+  stop("Package 'gt' is required to export publication tables.")
+}
+
+
+# MAIN TABLE 4
+# Taxonomic landscape + clinical adjudication
+Table4_taxa
+
+gt::gtsave(
+  Table4_taxa,
+  filename = "Table4_taxonomic_landscape.png",
+  path = dir_fig,
+  zoom = 2.5,
+  expand = 8
+)
+
+
+# Optional PDF version — useful for manuscript assembly
+gt::gtsave(
+  Table4_taxa,
+  filename = "Table4_taxonomic_landscape.pdf",
+  path = dir_fig
+)
+
+
+# SUPPLEMENTARY TABLE S4A
+# Abundance and clinical-relevance models
+TableS_abundance_df <- dplyr::bind_rows(
+
+  tx_abundance_or %>%
+    dplyr::mutate(
+      Analysis = "Primary analysis"
+    ),
+
+  tx_within_between_or %>%
+    dplyr::mutate(
+      Analysis = "Within–between sensitivity analysis"
+    )
+
+) %>%
+  dplyr::mutate(
+
+    `OR (95% CI)` = sprintf(
+      "%.2f (%.2f–%.2f)",
+      OR,
+      CI_low,
+      CI_high
+    ),
+
+    `P value` = format.pval(
+      p_value,
+      digits = 3,
+      eps = 0.001
+    ),
+
+    `Model fit` = dplyr::if_else(
+      singular,
+      "Singular fit",
+      "OK"
+    )
+  ) %>%
+  dplyr::select(
+    Analysis,
+    Measure,
+    `OR (95% CI)`,
+    `P value`,
+    `Model fit`
+  )
+
+
+TableS4A_abundance <- TableS_abundance_df %>%
+  gt::gt() %>%
+  gt::tab_header(
+    title = gt::md(
+      "**Table S4A. Association between 16S abundance and expert pathogen classification**"
+    )
+  ) %>%
+  gt::tab_source_note(
+    gt::md(
+      paste0(
+        "Odds ratios are from mixed-effects logistic regression models with ",
+        "specimen and taxon as crossed random effects. ORs correspond to a ",
+        "10-fold increase in abundance. The within–between sensitivity analysis ",
+        "separates variation within the same taxon across specimens from ",
+        "differences in mean abundance between taxa."
+      )
+    )
+  ) %>%
+  gt::cols_align(
+    align = "left",
+    columns = c(Analysis, Measure)
+  ) %>%
+  gt::cols_align(
+    align = "center",
+    columns = c(`OR (95% CI)`, `P value`, `Model fit`)
+  ) %>%
+  gt::tab_options(
+    table.font.size = gt::px(11),
+    data_row.padding = gt::px(4),
+    heading.align = "left"
+  )
+
+
+TableS4A_abundance
+
+gt::gtsave(
+  TableS4A_abundance,
+  filename = "TableS4A_abundance_clinical_relevance.png",
+  path = dir_fig,
+  zoom = 3,
+  expand = 8
+)
+
+TableS4A_notes <- tibble::tibble(
+  Item = c("Title", "Notes"),
+  Text = c(
+    "Table S4A. Association between 16S abundance and expert pathogen classification",
+
+    paste0(
+      "Odds ratios are from mixed-effects logistic regression models with ",
+      "specimen and taxon as crossed random effects. Odds ratios correspond ",
+      "to a 10-fold increase in abundance. The within–between sensitivity ",
+      "analysis separates variation within the same taxon across specimens ",
+      "from differences in mean abundance between taxa."
+    )
+  )
+)
+
+writexl::write_xlsx(
+  list(
+    `Table S4A` = TableS_abundance_df,
+    `Caption and notes` = TableS4A_notes
+  ),
+  file.path(
+    dir_cmi_supp,
+    "TableS4A_abundance_pathogen_classification.xlsx"
+  )
+)
+
+gt::gtsave(
+  TableS4A_abundance,
+  filename = "TableS4A_abundance_pathogen_classification.pdf",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  TableS4A_abundance,
+  filename = "TableS4A_abundance_pathogen_classification.png",
+  path = dir_cmi_review,
+  zoom = 3,
+  expand = 8
+)
+
+
+# SUPPLEMENTARY TABLE S4B
+# Mixed-model diagnostics
+TableS4B_model_diagnostics_df <- tx_model_diagnostics %>%
+  dplyr::mutate(
+    `Specimen SD` = sprintf("%.3f", SD_specimen),
+    `Taxon SD` = sprintf("%.3f", SD_taxon),
+    Singularity = dplyr::if_else(
+      singular,
+      "Yes",
+      "No"
+    ),
+    Converged = dplyr::if_else(
+      converged,
+      "Yes",
+      "No"
+    )
+  ) %>%
+  dplyr::select(
+    Model,
+    `Observations, n` = n_obs,
+    `Specimens, n` = n_specimens,
+    `Taxa, n` = n_taxa,
+    `Specimen SD`,
+    `Taxon SD`,
+    Singularity,
+    Converged
+  )
+
+
+TableS4B_model_diagnostics <- TableS4B_model_diagnostics_df %>%
+  gt::gt() %>%
+  gt::tab_header(
+    title = gt::md(
+      "**Table S4B. Diagnostics for mixed-effects models of pathogen adjudication**"
+    )
+  ) %>%
+  gt::tab_source_note(
+    gt::md(
+      paste0(
+        "SDs are standard deviations of the specimen- and taxon-level ",
+        "random intercepts. Convergence refers to the fitted lme4 model."
+      )
+    )
+  ) %>%
+  gt::cols_align(
+    align = "left",
+    columns = Model
+  ) %>%
+  gt::cols_align(
+    align = "center",
+    columns = -Model
+  ) %>%
+  gt::tab_options(
+    table.font.size = gt::px(10),
+    data_row.padding = gt::px(4),
+    heading.align = "left"
+  )
+
+TableS4B_model_diagnostics
+
+TableS4B_notes <- tibble::tibble(
+  Item = c("Title", "Notes"),
+  Text = c(
+    "Table S4B. Diagnostics for mixed-effects models of pathogen adjudication",
+    paste0(
+      "SDs are standard deviations of the specimen- and taxon-level random ",
+      "intercepts. Convergence refers to the fitted lme4 model."
+    )
+  )
+)
+
+writexl::write_xlsx(
+  list(
+    `Table S4B` = TableS4B_model_diagnostics_df,
+    `Caption and notes` = TableS4B_notes
+  ),
+  file.path(
+    dir_cmi_supp,
+    "TableS4B_mixed_model_diagnostics.xlsx"
+  )
+)
+
+gt::gtsave(
+  TableS4B_model_diagnostics,
+  filename = "TableS4B_mixed_model_diagnostics.pdf",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  TableS4B_model_diagnostics,
+  filename = "TableS4B_mixed_model_diagnostics.png",
+  path = dir_cmi_review,
+  zoom = 3,
+  expand = 8
+)
+
+
+
+```
+
+```{r}
+tx_label_lookup %>%
+  dplyr::count(
+    Taxon_display,
+    name = "n_internal_taxa"
+  ) %>%
+  dplyr::filter(
+    n_internal_taxa > 1
+  )
+```
+
+```{r}
+cat("\n===== DENOMINATORS =====\n")
+
+print(
+  tx_denom,
+  n = Inf,
+  width = Inf
+)
+
+cat(
+  "\nDistinct detected taxa =",
+  dplyr::n_distinct(tx_det_display$Taxon_16S),
+  "\n"
+)
+
+
+cat("\n===== TOP DETECTED TAXA =====\n")
+
+print(
+  tx_prev %>%
+    dplyr::filter(
+      group_code == "All clinical"
+    ) %>%
+    dplyr::arrange(
+      dplyr::desc(prev_pct)
+    ) %>%
+    dplyr::select(
+      Taxon_display,
+      n_specimens,
+      N_specimens,
+      prev_pct,
+      n_patients,
+      median_rel_ab,
+      median_reads
+    ) %>%
+    dplyr::slice_head(n = 15),
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== EXPERT LINKAGE =====\n")
+
+print(
+  tx_link_report,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== TAXON-SPECIFIC ADJUDICATION =====\n")
+
+print(
+  tx_path %>%
+    dplyr::filter(
+      n_resolved >= TX_MIN_OCC
+    ) %>%
+    dplyr::arrange(
+      dplyr::desc(n_resolved)
+    ) %>%
+    dplyr::select(
+      Taxon_display,
+      n_occ,
+      n_resolved,
+      n_pathogen,
+      n_contaminant,
+      n_unresolved,
+      path_pct,
+      path_lo_plot,
+      path_hi_plot,
+      both_verdicts_observed,
+      median_rel_ab
+    ),
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== ABUNDANCE MODELS =====\n")
+
+print(
+  tx_abundance_or,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== WITHIN / BETWEEN SENSITIVITY =====\n")
+
+print(
+  tx_within_between_or,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== MODEL DIAGNOSTICS =====\n")
+
+print(
+  tx_model_diagnostics,
+  n = Inf,
+  width = Inf
+)
+
+
+cat("\n===== ABUNDANCE DESCRIPTIVE SUMMARY =====\n")
+
+print(
+  tx_abundance_summary,
+  n = Inf,
+  width = Inf
+)
+```
+
+
+What this notebook already answers well
+It correctly keeps two different denominators separate:
+- detection prevalence = specimens with a taxon / specimens with retained 16S reads;
+- pathogen fraction = pathogen calls / resolved expert Q1 evaluations. 
+The mixed models appropriately account for specimen and taxon clustering using crossed random effects, and the depth-adjusted read-count model is already there
+
+

@@ -1,0 +1,6213 @@
+
+# 4. Expert clinical adjudication of 16S-detected taxa
+reviewer assessments
+consensus
+final Q1 pathogen/contaminant classification
+
+This section describes the expert-evaluation strategy and the reproducibility of
+clinical adjudication. The expert taxon lists were generated **before automated
+decontamination was introduced**; computational decontamination is therefore
+evaluated separately in the following Results section.
+
+The expert evaluation was performed in two stages. The initial evaluation
+assessed whether 16S-detected organisms were microbiologically plausible and
+used an earlier clinical-relevance framework. After learning that almost all
+initial identifications were microbiologically plausible, the study cohort was
+expanded and three infectious-disease specialists independently evaluated each
+taxon using a refined four-question clinical framework.
+
+methods part of the paper: Expert evaluation was performed in two stages. In an initial evaluation, clinical microbiologists reviewed 227 taxon occurrences identified by 16S rRNA gene sequencing in 78 specimens from 41 patients and classified each identification as microbiologically plausible or non-plausible. Because 215/227 (94.7%) identifications were considered plausible, microbiological plausibility screening was not repeated systematically in the subsequently expanded dataset. Instead, the second-stage evaluation focused on clinical relevance and was performed independently by three infectious-disease specialists using a refined four-question framework. For each 16S-detected taxon, reviewers assessed (Q1) whether the organism represented a known pathogen, likely pathogen or likely contaminant; (Q2) whether its identification would support broader antimicrobial coverage, narrower coverage or no treatment modification; (Q3) whether the organism was covered by the administered treatment; and (Q4) whether recurrence occurred within 6 months. Responses coded as unknown or lacking sufficient information were retained descriptively but considered non-informative.
+For Q1–Q3, exact-category consensus required at least two informative reviewers to select the same response; full agreement was defined as identical responses from all three reviewers and majority agreement as identical responses from two reviewers. Evaluations with fewer than two informative responses or without a two-reviewer majority were classified as unresolved. Disagreement was additionally classified as minor or major according to predefined clinically relevant boundaries. For the final Q1 clinical adjudication, known and likely pathogen responses were combined into a single pathogen category; therefore, two informative reviewers classifying an organism as either a known or likely pathogen were sufficient for a final pathogen classification, whereas likely contaminants were classified as contaminant. Inter-rater reliability for Q1–Q3 was assessed using Fleiss' κ and pairwise Cohen's κ. Q4 responses were retained as a quality-control source for follow-up information but were not combined by expert consensus; patient outcome was instead verified from the available clinical record and classified as recurrence, no recurrence, death without recurrence, other infectious event, or unavailable follow-up.
+results example: Expert evaluation was conducted in two stages. In the initial assessment, clinical microbiologists evaluated 227 taxon occurrences detected in 78 specimens from 41 patients. Of these, 215 (94.7%) were considered microbiologically plausible and 12 (5.3%) non-plausible. Given the low proportion of microbiologically implausible detections in this initial dataset, the expanded evaluation focused on the clinical relevance of detected taxa rather than repeating microbiological plausibility screening.
+Then transition:
+In the expanded assessment, three infectious-disease specialists independently evaluated 16S-detected taxa using four questions addressing pathogen status, potential modification of antimicrobial therapy, coverage by administered treatment and 6-month recurrence (Figure 2A).
+Then report Figure 2B/C:
+Reviewer response distributions varied across the four clinical questions, with the amount of unavailable or non-informative information increasing for questions requiring treatment or follow-up data. Nevertheless, a substantial proportion of evaluations reached either full three-reviewer agreement or a two-reviewer majority. Disagreements were further classified according to whether they crossed a clinically relevant interpretative boundary.
+Then Figure 2D:
+For Q1, majority adjudication was subsequently collapsed into pathogen, contaminant or unresolved categories and used as the reference clinical interpretation in downstream taxon-level, abundance and decontamination analyses.
+
+3. Expert clinical adjudication of 16S-detected taxa
+
+3.0 Initial microbiological plausibility assessment
+3.1 Load expanded expert-evaluation workbooks + cohort/evaluation audit
+3.2 Consensus and adjudication rules
+3.3 Inter-rater reliability
+    - Fleiss' κ
+    - pairwise Cohen's κ
+3.4 Figure 2A — Two-stage expert-evaluation framework
+3.5 Figure 2B — Individual reviewer-response distributions
+3.6 Figure 2C — Inter-reviewer agreement + discrepancy severity
+3.7 Figure 2D — Final Q1 adjudication
+3.8 Clinical impact from Q2–Q3 and objective Q4 follow-up
+
+
+```{r expert-section-checks, include=FALSE}
+required_objects <- c(
+  "dir_expert", "dir_tab", "dir_fig",
+  "dir_cmi_source", "pick_col", "prop_ci"
+)
+
+missing_objects <- required_objects[
+  !vapply(required_objects, exists, logical(1), inherits = TRUE)
+]
+
+if (length(missing_objects)) {
+  stop(
+    "Section 3 requires the following objects/functions from earlier chunks: ",
+    paste(missing_objects, collapse = ", ")
+  )
+}
+
+dir.create(dir_tab, recursive = TRUE, showWarnings = FALSE)
+dir.create(dir_fig, recursive = TRUE, showWarnings = FALSE)
+
+required_pkgs <- c(
+  "dplyr", "tidyr", "purrr", "stringr", "ggplot2",
+  "scales", "patchwork", "readxl", "writexl", "irr"
+)
+
+missing_pkgs <- required_pkgs[
+  !vapply(required_pkgs, requireNamespace, logical(1), quietly = TRUE)
+]
+
+if (length(missing_pkgs)) {
+  stop(
+    "Install the following packages before running Section 3: ",
+    paste(missing_pkgs, collapse = ", ")
+  )
+}
+
+# Publication export settings
+FIG2_WIDTH_IN  <- 7.5
+FIG2_HEIGHT_IN <- 8.8
+FIG2_DPI       <- 600
+
+# Colour-blind-friendly palette, used consistently throughout Figure 2
+COL_GREEN  <- "#009E73"
+COL_BLUE   <- "#56B4E9"
+COL_ORANGE <- "#E69F00"
+COL_RED    <- "#D55E00"
+COL_PURPLE <- "#CC79A7"
+COL_GREY1  <- "#B8B8B8"
+COL_GREY2  <- "#666666"
+COL_LIGHT  <- "#F2F2F2"
+COL_DARK   <- "#333333"
+```
+
+## 3.0 Initial microbiological plausibility assessment
+
+In the initial expert-evaluation round, 227 taxon occurrences detected by 16S
+rRNA gene sequencing in 78 specimens from 41 patients were reviewed. Clinical
+microbiologists classified each identification as microbiologically plausible or
+non-plausible. Of the 227 taxon occurrences, 215 (94.7%) were considered
+plausible and 12 (5.3%) non-plausible.
+
+The initial infectious-disease assessment used a different clinical-relevance
+framework from the later four-question evaluation: detections were classified
+as **Yes** (main pathogen), **Possible** (probable pathogen with a possible
+contribution to pathogenesis), **Debatable** (unknown or low probability of
+contribution), or **No** (no contribution to pathogenesis / contaminant).
+
+Because microbiologically implausible identifications were uncommon in this
+initial dataset, the plausibility screen was not repeated systematically for
+the expanded dataset. Instead, the second-stage evaluation focused on the
+clinical interpretation and potential consequences of the 16S detections.
+
+```{r initial-plausibility}
+# Historical first-round summary.
+# These values are locked from the first expert-evaluation round.
+# If the original first-round source file is later incorporated into the
+# reproducible pipeline, replace these constants with a direct calculation.
+
+initial_eval <- tibble::tibble(
+  n_specimens = 78L,
+  n_patients = 41L,
+  n_taxon_occurrences = 227L,
+  n_plausible = 215L,
+  n_non_plausible = 12L
+) %>%
+  dplyr::mutate(
+    pct_plausible = 100 * n_plausible / n_taxon_occurrences,
+    pct_non_plausible = 100 * n_non_plausible / n_taxon_occurrences
+  )
+
+stopifnot(
+  initial_eval$n_plausible + initial_eval$n_non_plausible ==
+    initial_eval$n_taxon_occurrences
+)
+
+initial_eval
+
+readr::write_tsv(
+  initial_eval,
+  file.path(dir_tab, "Box1_initial_plausibility_source.tsv")
+)
+```
+
+
+
+## 3.1 Load expanded expert-evaluation workbooks + cohort/evaluation audit
+
+The expanded adjudication was performed independently by three
+infectious-disease reviewers. Reviewer identities are de-identified as
+Rev1–Rev3 in all downstream outputs.
+
+```{r load-experts}
+expert_files <- c(
+  Rev1 = "20251110_Final_file_for_clinical_evaluation_GIC_20260312_Giorgia.xlsx",
+  Rev2 = "20251110_Final_file_for_clinical_evaluation_mateos.xlsx",
+  Rev3 = "20251110_Final_file_for_clinical_evaluation_FT.xlsx"
+)
+
+absent <- expert_files[
+  !file.exists(file.path(dir_expert, expert_files))
+]
+
+if (length(absent)) {
+  stop(
+    "Expert workbook(s) not found in ", dir_expert, ":\n",
+    paste0("  ", names(absent), ": ", absent, collapse = "\n"),
+    "\nFiles present:\n",
+    paste0(
+      "  ",
+      list.files(dir_expert, pattern = "\\.xlsx$"),
+      collapse = "\n"
+    ),
+    "\nUpdate `expert_files` above."
+  )
+}
+
+read_expert <- function(fname) {
+
+  df <- readxl::read_excel(
+    file.path(dir_expert, fname),
+    sheet = "Result_evaluation"
+  )
+
+  alias_col <- pick_col(
+    df,
+    c("Numéro alias", "Numero alias", "sample_label")
+  )
+
+  type_col <- pick_col(
+    df,
+    c("Type._of_sample", "Type _of_sample", "Type_of_sample")
+  )
+
+  qcols <- vapply(
+    1:4,
+    function(k) {
+      hit <- grep(
+        paste0("^Q", k, "([^0-9]|$)"),
+        names(df),
+        value = TRUE
+      )
+
+      if (!length(hit)) {
+        stop(
+          "No Q", k, " column in ", fname,
+          "\nAvailable: ",
+          paste(names(df), collapse = ", ")
+        )
+      }
+
+      hit[1]
+    },
+    character(1)
+  )
+
+  df %>%
+    dplyr::rename(
+      sample_label = !!rlang::sym(alias_col),
+      Type_of_sample = !!rlang::sym(type_col)
+    ) %>%
+    dplyr::rename(
+      Q1 = !!rlang::sym(qcols[1]),
+      Q2 = !!rlang::sym(qcols[2]),
+      Q3 = !!rlang::sym(qcols[3]),
+      Q4 = !!rlang::sym(qcols[4])
+    ) %>%
+    dplyr::mutate(
+      SampleID = as.character(SampleID),
+      Taxon = as.character(Taxon),
+#       Taxon = dplyr::case_when(
+#   stringr::str_detect(
+#     as.character(Taxon),
+#     stringr::regex(
+#       "Veillonella[ _]+parvula",
+#       ignore_case = TRUE
+#     )
+#   ) ~ "Veillonella_sp",
+# 
+#   TRUE ~ as.character(Taxon)
+# ),
+      sample_label = as.character(sample_label),
+      Type_of_sample = as.character(Type_of_sample),
+      dplyr::across(
+        c(Q1, Q2, Q3, Q4),
+        ~ trimws(as.character(.x))
+      )
+    )
+}
+
+experts <- purrr::imap(
+  expert_files,
+  ~ read_expert(.x)
+)
+
+# Audit reviewer row counts and duplicated SampleID × Taxon keys
+reviewer_row_counts <- purrr::imap_dfr(
+  experts,
+  ~ tibble::tibble(
+    Reviewer = .y,
+    n_rows = nrow(.x),
+    n_samples = dplyr::n_distinct(.x$SampleID),
+    n_taxa = dplyr::n_distinct(.x$Taxon)
+  )
+)
+
+reviewer_row_counts
+
+purrr::iwalk(
+  experts,
+  function(df, reviewer_name) {
+
+    dup <- df %>%
+      dplyr::count(SampleID, Taxon, name = "n") %>%
+      dplyr::filter(n > 1)
+
+    if (nrow(dup)) {
+      print(dup)
+      stop(
+        "Duplicate SampleID × Taxon rows detected in ",
+        reviewer_name,
+        ". Resolve duplicates before adjudication."
+      )
+    }
+  }
+)
+
+
+# Build one canonical metadata row per SampleID × Taxon.
+# A full union is used so that a row skipped by one reviewer is
+# retained and correctly contributes to "insufficient information"
+# rather than being silently dropped by an inner join.
+first_nonmissing <- function(x) {
+  x <- as.character(x)
+  x <- x[!is.na(x) & trimws(x) != ""]
+  if (!length(x)) return(NA_character_)
+  x[1]
+}
+
+expert_meta_long <- purrr::imap_dfr(
+  experts,
+  ~ .x %>%
+    dplyr::transmute(
+      Reviewer = .y,
+      SampleID,
+      Taxon,
+      sample_label,
+      Type_of_sample
+    )
+)
+
+meta_conflicts <- expert_meta_long %>%
+  dplyr::group_by(SampleID, Taxon) %>%
+  dplyr::summarise(
+    n_sample_labels = dplyr::n_distinct(
+      sample_label[!is.na(sample_label) & sample_label != ""]
+    ),
+    n_sample_types = dplyr::n_distinct(
+      Type_of_sample[!is.na(Type_of_sample) & Type_of_sample != ""]
+    ),
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(
+    n_sample_labels > 1 |
+      n_sample_types > 1
+  )
+
+
+# Alias conflicts may indicate incorrect specimen linkage
+alias_conflicts <- meta_conflicts %>%
+  dplyr::filter(n_sample_labels > 1)
+
+if (nrow(alias_conflicts) > 0) {
+  print(alias_conflicts)
+  stop("Conflicting specimen aliases across reviewers")
+}
+
+# Historical description differences are retained for auditing
+type_discrepancies <- meta_conflicts %>%
+  dplyr::filter(n_sample_types > 1)
+
+if (nrow(type_discrepancies) > 0) {
+  print(type_discrepancies)
+
+  readr::write_tsv(
+    type_discrepancies,
+    file.path(
+      dir_tab,
+      "audit_original_reviewer_specimen_descriptions.tsv"
+    )
+  )
+}
+
+
+expert_meta <- expert_meta_long %>%
+  dplyr::group_by(SampleID, Taxon) %>%
+  dplyr::summarise(
+    sample_label = first_nonmissing(sample_label),
+    Type_of_sample = first_nonmissing(Type_of_sample),
+    .groups = "drop"
+  )
+
+reviewer_questions <- purrr::imap(
+  experts,
+  function(df, reviewer_name) {
+
+    suffix <- sub("^Rev", "", reviewer_name)
+
+    df %>%
+      dplyr::select(
+        SampleID,
+        Taxon,
+        Q1,
+        Q2,
+        Q3,
+        Q4
+      ) %>%
+      dplyr::rename_with(
+        ~ paste0(.x, "_", suffix),
+        dplyr::starts_with("Q")
+      )
+  }
+)
+
+
+# Load the validated specimen metadata from Section 1
+specimen_context <- readRDS(
+  file.path(dir_cmi_source, "specimen_context_136.rds")
+)
+
+stopifnot(
+  nrow(specimen_context) == 136L,
+  !anyDuplicated(specimen_context$sample_label)
+)
+
+# Combine reviewer assessments without modifying Q1–Q4
+df_compare <- purrr::reduce(
+  reviewer_questions,
+  dplyr::full_join,
+  by = c("SampleID", "Taxon")
+) %>%
+  dplyr::left_join(
+    expert_meta,
+    by = c("SampleID", "Taxon"),
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::rename(
+    Type_of_sample_original = Type_of_sample
+  ) %>%
+  dplyr::mutate(
+    sample_label = trimws(
+      sub("^\\+", "", as.character(sample_label))
+    )
+  ) %>%
+  dplyr::left_join(
+    specimen_context %>%
+      dplyr::select(
+        sample_label,
+        SampleID_expert,
+        Type_of_sample_curated,
+        Sample_category,
+        Sample_site,
+        Prosthetic,
+        Paraffin
+      ),
+    by = "sample_label",
+    relationship = "many-to-one"
+  ) %>%
+  dplyr::mutate(
+    Type_of_sample = Type_of_sample_curated,
+    specimen = Sample_category
+  ) %>%
+  dplyr::arrange(SampleID, Taxon)
+
+# Check the expert identifier against Claire's workbook
+id_disagreement <- df_compare %>%
+  dplyr::filter(
+    is.na(SampleID_expert) |
+    as.character(SampleID) != SampleID_expert
+  )
+
+if (nrow(id_disagreement)) {
+  print(
+    id_disagreement %>%
+      dplyr::select(
+        SampleID, SampleID_expert, sample_label
+      ) %>%
+      dplyr::distinct()
+  )
+  stop("Expert identifiers disagree with Claire's workbook")
+}
+
+# Ensure all evaluations received validated metadata
+stopifnot(
+  nrow(df_compare) == 500L,
+  dplyr::n_distinct(df_compare$sample_label) == 136L,
+  !anyNA(df_compare$Sample_category),
+  !anyNA(df_compare$Sample_site)
+)
+
+print(
+  df_compare %>%
+    dplyr::distinct(sample_label, Sample_category) %>%
+    dplyr::count(Sample_category, sort = TRUE)
+)
+
+
+expert_audit <- tibble::tibble(
+  Metric = c(
+    "Unique taxon evaluations in expanded adjudication",
+    "Clinical specimens represented",
+    "Reviewer 1 rows",
+    "Reviewer 2 rows",
+    "Reviewer 3 rows"
+  ),
+  Value = c(
+    nrow(df_compare),
+    dplyr::n_distinct(df_compare$SampleID),
+    nrow(experts$Rev1),
+    nrow(experts$Rev2),
+    nrow(experts$Rev3)
+  )
+)
+
+expert_audit
+
+readr::write_tsv(
+  df_compare,
+  file.path(dir_tab, "Section3_expert_evaluations_wide.tsv")
+)
+
+writexl::write_xlsx(
+  list(
+    cohort_audit = expert_audit,
+    reviewer_row_counts = reviewer_row_counts,
+    evaluations_wide = df_compare
+  ),
+  file.path(dir_tab, "Section3_expert_evaluation_audit.xlsx")
+)
+```
+
+
+## 3.1 Box1 — Two-stage expert-evaluation framework
+```{r figure2a-framework, fig.width = 7.09, fig.height = 3.94}
+
+## Geometry is in millimetres at final printed size: 180 mm is the full
+## text width of a two-column page, so the type sizes below are the sizes the
+## reader sees. Never rescale this figure on import - resizing changes the
+## effective point size and invalidates the fit checks.
+FIG2A_W_MM <- 180
+FIG2A_H_MM <- 100
+
+## Three type sizes, mapped to role: box titles, body text, secondary text.
+PT_TITLE <- 8
+PT_BODY  <- 7
+PT_SMALL <- 6.5
+pt_mm    <- function(pt) pt / .pt          # ggplot sizes are in mm
+
+if (!exists("COL_LIGHT")) COL_LIGHT <- "grey92"
+if (!exists("COL_DARK"))  COL_DARK  <- "grey20"
+if (!exists("COL_GREY2")) COL_GREY2 <- "grey45"
+
+
+## Numbers, taken from the objects that the analysis already produced
+initial_n_specimens <- initial_eval$n_specimens
+initial_n_patients  <- initial_eval$n_patients
+initial_n_taxa      <- initial_eval$n_taxon_occurrences
+
+expanded_n_evaluations <- nrow(df_compare)
+expanded_n_samples     <- dplyr::n_distinct(df_compare$SampleID)
+
+## Layout: rectangles
+## Columns are 78 mm wide with a 22 mm gutter for the transition arrow; the two
+## columns are flush at top and bottom so the figure reads as one block.
+X_L0 <- 1;   X_L1 <- 79        # stage 1 column
+X_R0 <- 101; X_R1 <- 179       # stage 2 column
+PADX <- 3.5                    # horizontal padding inside every box
+
+fig2_boxes <- tibble::tribble(
+  ~box,        ~x0,  ~x1,  ~y0,  ~y1,  ~fill,     ~border,
+  "head_l",    X_L0, X_L1, 82,   98,   COL_LIGHT, COL_DARK,
+  "head_r",    X_R0, X_R1, 82,   98,   COL_LIGHT, COL_DARK,
+  "micro",     X_L0, X_L1, 50,   78,   "white",   COL_DARK,
+  "id_init",   X_L0, X_L1,  2,   46,   "white",   COL_DARK,
+  "id_panel",  X_R0, X_R1,  2,   78,   "white",   COL_DARK)
+
+## No two boxes may overlap. This is what keeps an edit to one coordinate from
+## quietly pushing two panels into each other.
+local({
+  b <- fig2_boxes
+  for (i in seq_len(nrow(b) - 1)) for (j in (i + 1):nrow(b)) {
+    if (b$x0[i] < b$x1[j] && b$x1[i] > b$x0[j] &&
+        b$y0[i] < b$y1[j] && b$y1[i] > b$y0[j])
+      stop("Figure 2A layout: boxes '", b$box[i], "' and '", b$box[j],
+           "' overlap.")
+  }
+})
+
+## Layout: text blocks
+## Each block names the box it belongs to, its top edge, its alignment and its
+## size. Both columns are the same width, so one wrapping width in millimetres
+## serves every block; it is passed to geom_textbox as a fixed grid unit rather
+## than through aes(), because a fraction-of-panel width is only approximate and
+## would wrap text earlier than the fit check below predicts.
+box_of <- function(nm) fig2_boxes[match(nm, fig2_boxes$box), ]
+W_TEXT <- (X_L1 - X_L0) - 2 * PADX     # wrapping width inside every box
+
+fig2_text <- tibble::tribble(
+  ~box,       ~y_top, ~halign, ~size_pt,  ~face,     ~label,
+
+  ## stage headers 
+  "head_l",   96.0,   0.5,     PT_TITLE,  "bold",
+    "Stage 1 &middot; Initial expert evaluation",
+  "head_l",   90.5,   0.5,     PT_BODY,   "plain",
+    sprintf("%d specimens &middot; %d patients &middot; %d taxon occurrences",
+            initial_n_specimens, initial_n_patients, initial_n_taxa),
+
+  "head_r",   96.0,   0.5,     PT_TITLE,  "bold",
+    "Stage 2 &middot; Expanded clinical adjudication",
+  "head_r",   90.5,   0.5,     PT_BODY,   "plain",
+  sprintf(
+    "%d specimens &middot; %d taxon evaluations",
+    expanded_n_samples,
+    expanded_n_evaluations
+  ),
+
+  ## stage 1, microbiological plausibility 
+  "micro",    75.5,   0.5,     PT_TITLE,  "bold",
+    "Clinical microbiologists",
+  "micro",    69.0,   0,       PT_BODY,   "plain",
+    paste0("Microbiological plausibility of each detected taxon, ",
+           "given the sampled site and expected ecology<br>",
+           "&nbsp;<br>",
+           sprintf("%d of %d occurrences plausible (%.1f%%)<br>",
+                   initial_eval$n_plausible, initial_n_taxa,
+                   initial_eval$pct_plausible),
+           sprintf("%d of %d non-plausible (%.1f%%)",
+                   initial_eval$n_non_plausible, initial_n_taxa,
+                   initial_eval$pct_non_plausible)),
+
+  ## stage 1, clinical relevance 
+  "id_init",  43.5,   0.5,     PT_TITLE,  "bold",
+    "Infectious-disease assessment",
+  "id_init",  37.0,   0,       PT_BODY,   "plain",
+    paste0("Initial clinical-relevance framework<br>",
+           "&nbsp;<br>",
+           "*Yes* &mdash; main pathogen<br>&nbsp;<br>",
+           "*Possible* &mdash; probable contribution<br>&nbsp;<br>",
+           "*Debatable* &mdash; uncertain or low contribution<br>&nbsp;<br>",
+           "*No* &mdash; no contribution, or contaminant"),
+
+  ## stage 2 
+  "id_panel", 75.5,   0.5,     PT_TITLE,  "bold",
+    "Three infectious-disease specialists",
+  "id_panel", 69.0,   0.5,     PT_BODY,   "plain",
+    paste0("Independent assessment of every 16S-detected taxon in its own ",
+           "clinical context"))
+
+## Q1-Q4 are laid out as a two-column list so that the question number and the
+## question text keep a common left edge, which a single wrapped string cannot
+## guarantee.
+fig2_q <- tibble::tribble(
+  ~y_top, ~q,    ~text,
+  58.0,   "Q1",  "Known pathogen, likely pathogen, likely contaminant, or unknown",
+  45.0,   "Q2",  "Would the result modify antimicrobial therapy: broader, narrower, no change",
+  32.0,   "Q3",  "Was the organism covered by the administered therapy",
+  19.0,   "Q4",  "If not adequately covered: recurrence within 6 months, or death without recurrence")
+
+Q_X_LAB  <- X_R0 + PADX                 # left edge of "Qn"
+Q_X_TEXT <- Q_X_LAB + 8                 # left edge of the question text
+Q_W_TEXT <- X_R1 - PADX - Q_X_TEXT
+
+
+## Fit check: does every block fit, and do stacked blocks clear each other?
+## `gridtext` measures each wrapped block at the width and size it will be
+## drawn. Two things are then asserted: no block runs below the floor of its
+## box, and no block runs into the block beneath it. A label that grows past
+## either limit stops the knit instead of overflowing a border in the export.
+MIN_GAP <- 1.5                          # mm of clear space demanded everywhere
+
+block_height <- function(label, size_pt, width_mm = W_TEXT)
+  grid::convertHeight(
+    grid::grobHeight(gridtext::textbox_grob(
+      label, width = grid::unit(width_mm, "mm"),
+      gp = grid::gpar(fontsize = size_pt))),
+    "mm", valueOnly = TRUE)
+
+fig2_text <- fig2_text %>%
+  mutate(x_mid  = (box_of(box)$x0 + box_of(box)$x1) / 2,
+         box_y0 = box_of(box)$y0,
+         h_mm   = purrr::map2_dbl(label, size_pt, block_height),
+         y_bot  = y_top - h_mm)
+
+fig2_q <- fig2_q %>%
+  mutate(h_mm  = purrr::map_dbl(text, block_height, size_pt = PT_BODY,
+                                width_mm = Q_W_TEXT),
+         y_bot = y_top - h_mm)
+
+local({
+  ## 1. every block inside its own box
+  over <- fig2_text %>% filter(y_bot < box_y0 + MIN_GAP)
+  if (nrow(over))
+    stop("Figure 2A: block(s) overflow their box: ",
+         paste(sprintf("%s (needs %.1f mm more)", over$box,
+                       over$box_y0 + MIN_GAP - over$y_bot), collapse = "; "))
+  q_over <- fig2_q %>% filter(y_bot < box_of("id_panel")$y0 + MIN_GAP)
+  if (nrow(q_over))
+    stop("Figure 2A: question row(s) overflow the stage 2 box: ",
+         paste(q_over$q, collapse = ", "))
+
+  ## 2. blocks stacked in the same box clear each other
+  clash <- fig2_text %>%
+    arrange(box, desc(y_top)) %>%
+    group_by(box) %>%
+    mutate(gap = y_bot - lead(y_top)) %>%
+    ungroup() %>%
+    filter(!is.na(gap), gap < MIN_GAP)
+  if (nrow(clash))
+    stop("Figure 2A: stacked blocks collide in box(es): ",
+         paste(sprintf("%s (gap %.1f mm)", clash$box, clash$gap),
+               collapse = "; "))
+
+  ## 3. the question list clears the stage 2 subtitle and itself
+  sub_bot <- fig2_text %>% filter(box == "id_panel") %>% pull(y_bot) %>% min()
+  gaps <- c(sub_bot - max(fig2_q$y_top),
+            head(fig2_q$y_bot, -1) - tail(fig2_q$y_top, -1))
+  if (any(gaps < MIN_GAP))
+    stop(sprintf("Figure 2A: question list is too tight (min gap %.1f mm).",
+                 min(gaps)))
+})
+
+p_framework <- ggplot() +
+  ## boxes
+  geom_rect(data = fig2_boxes,
+            aes(xmin = x0, xmax = x1, ymin = y0, ymax = y1),
+            fill = fig2_boxes$fill, colour = fig2_boxes$border,
+            linewidth = 0.35) +
+
+  ## centred blocks (titles, header lines, stage-2 subtitle)
+  ggtext::geom_textbox(
+    data = fig2_text %>% filter(halign == 0.5),
+    aes(x = x_mid, y = y_top, label = label, size = pt_mm(size_pt),
+        fontface = face),
+    width = grid::unit(W_TEXT, "mm"),
+    fill = NA, box.colour = NA, box.padding = grid::unit(rep(0, 4), "pt"),
+    hjust = 0.5, vjust = 1, halign = 0.5, valign = 1,
+    colour = COL_DARK, lineheight = 1.25, inherit.aes = FALSE) +
+
+  ## left-aligned body blocks
+  ggtext::geom_textbox(
+    data = fig2_text %>% filter(halign == 0),
+    aes(x = x_mid - W_TEXT / 2, y = y_top, label = label,
+        size = pt_mm(size_pt)),
+    width = grid::unit(W_TEXT, "mm"),
+    fill = NA, box.colour = NA, box.padding = grid::unit(rep(0, 4), "pt"),
+    hjust = 0, vjust = 1, halign = 0, valign = 1,
+    colour = COL_DARK, lineheight = 1.25, inherit.aes = FALSE) +
+
+  ## Q1-Q4: number column and text column
+  ggtext::geom_textbox(
+    data = fig2_q, aes(x = Q_X_LAB, y = y_top, label = paste0("**", q, "**")),
+    width = grid::unit(7, "mm"), size = pt_mm(PT_BODY),
+    fill = NA, box.colour = NA, box.padding = grid::unit(rep(0, 4), "pt"),
+    hjust = 0, vjust = 1, halign = 0, valign = 1, colour = COL_DARK,
+    inherit.aes = FALSE) +
+  ggtext::geom_textbox(
+    data = fig2_q, aes(x = Q_X_TEXT, y = y_top, label = text),
+    width = grid::unit(Q_W_TEXT, "mm"), size = pt_mm(PT_BODY),
+    fill = NA, box.colour = NA, box.padding = grid::unit(rep(0, 4), "pt"),
+    hjust = 0, vjust = 1, halign = 0, valign = 1, colour = COL_DARK,
+    lineheight = 1.25, inherit.aes = FALSE) +
+
+  ## transition between the two stages
+  annotate("segment", x = X_L1 + 2.5, xend = X_R0 - 2.5, y = 40, yend = 40,
+           linewidth = 0.4, colour = COL_GREY2,
+           arrow = grid::arrow(length = grid::unit(2.2, "mm"),
+                               type = "closed")) +
+  ggtext::geom_textbox(
+    data = tibble(x = (X_L1 + X_R0) / 2, y = 44,
+                  label = "Expanded cohort<br>Refined questions"),
+    aes(x = x, y = y, label = label),
+    width = grid::unit(20, "mm"), size = pt_mm(PT_SMALL),
+    fill = NA, box.colour = NA, box.padding = grid::unit(rep(0, 4), "pt"),
+    hjust = 0.5, vjust = 0, halign = 0.5, valign = 0, colour = COL_GREY2,
+    lineheight = 1.2, inherit.aes = FALSE) +
+
+  scale_size_identity() +
+  coord_fixed(ratio = 1, xlim = c(0, FIG2A_W_MM), ylim = c(0, FIG2A_H_MM),
+              expand = FALSE, clip = "off") +
+  theme_void() +
+  theme(plot.margin = margin(0, 0, 0, 0))
+
+p_framework
+
+## Vector for submission, bitmap for drafts. Width is the printed width, so no
+## downstream rescaling is required.
+ggsave(file.path(dir_fig, "Box1_two_stage_expert_framework.pdf"),
+       p_framework, width = FIG2A_W_MM, height = FIG2A_H_MM, units = "mm",
+       device = grDevices::cairo_pdf)
+ggsave(file.path(dir_fig, "Box1_two_stage_expert_framework.png"),
+       p_framework, width = FIG2A_W_MM, height = FIG2A_H_MM, units = "mm",
+       dpi = if (exists("FIG2_DPI")) FIG2_DPI else 600)
+```
+
+**Box1.** Two-stage expert evaluation of taxa detected by 16S rRNA gene
+amplicon sequencing. In stage 1, clinical microbiologists judged the
+microbiological plausibility of each detected taxon given the sampled site and
+expected microbial ecology, and infectious-disease specialists applied an
+initial clinical-relevance framework. In stage 2, the cohort was expanded and
+the questions refined: three infectious-disease specialists independently
+assessed every detected taxon in its clinical context against four predefined
+questions (Q1-Q4). Counts are taxon occurrences, that is one evaluation per
+specimen and taxon; a specimen contributes as many evaluations as it has
+detected taxa.
+
+## 3.3 Consensus and adjudication rules
+
+The expanded framework used four questions:
+
+- **Q1:** known pathogen / likely pathogen / likely contaminant;
+- **Q2:** broader antimicrobial coverage / narrower coverage / no treatment change;
+- **Q3:** covered / not covered by administered therapy;
+- **Q4:** recurrence / no recurrence / death without recurrence within 6 months.
+
+Response code 9 and missing responses are retained descriptively as unresolved /
+no-data responses but are treated as non-informative for substantive consensus.
+A consensus requires at least two informative reviewers selecting the same
+response.
+
+Discrepancy severity was defined a priori for Q1–Q3. For Q1, disagreement between known and likely pathogen was considered minor, whereas disagreement crossing the pathogen–contaminant boundary was considered major. For Q2, broader versus narrower coverage was considered minor, whereas treatment modification versus no modification was considered major. For Q3, covered versus not covered was considered a major discrepancy. Q4 was excluded from consensus and discrepancy classification and was retained only as a quality-control source for objective clinical follow-up.
+
+```{r consensus-rules}
+
+clean_code <- function(x) {
+
+  x <- trimws(as.character(x))
+
+  ifelse(
+    is.na(x) |
+      x %in% c("", "9", "NA"),
+    NA_character_,
+    x
+  )
+}
+
+consensus_of <- function(codes) {
+
+  x <- codes[
+    !is.na(codes)
+  ]
+
+  if (length(x) < 2) {
+    return(NA_character_)
+  }
+
+  tab <- table(x)
+
+  if (max(tab) >= 2) {
+    return(
+      names(tab)[
+        which.max(tab)
+      ]
+    )
+  }
+
+  NA_character_
+}
+agreement_class <- function(question, codes) {
+
+  x <- codes[!is.na(codes)]
+
+  if (length(x) == 0) {
+    return("Unresolved (0/3 informative)")
+  }
+
+  if (length(x) == 1) {
+    return("Insufficient information (1/3 informative)")
+  }
+
+  tab <- table(x)
+
+  if (length(x) == 3 && max(tab) == 3) {
+    return("Full agreement (3/3)")
+  }
+
+  if (max(tab) >= 2) {
+    return("Majority agreement (2/3)")
+  }
+
+  "No majority"
+}
+
+
+# | Reviewer responses | Agreement                | Discrepancy       |
+# | ------------------ | ------------------------ | ----------------- |
+# | 1, 1, 1            | Full agreement           | No discrepancy    |
+# | 1, 1, 2            | Majority agreement       | Minor discrepancy |
+# | 1, 2, 2            | Majority agreement       | Minor discrepancy |
+# | 1, 1, NA           | Majority agreement       | No discrepancy    |
+# | 1, 2, 3            | No majority              | Major discrepancy |
+# | 1, 2, NA           | No majority              | Minor discrepancy |
+# | 1, NA, NA          | Insufficient information | NA                |
+# | NA,NA, NA          | Unresolved               | NA                |
+
+# Q1: 1 vs 2 = minor disagreement because both are pathogen categories.
+# Q1: 1/2 vs 3 = major disagreement because it crosses the pathogen–contaminant boundary.
+# With fewer than two informative responses, discrepancy is NA.
+# The important distinction is that 1,2,NA has no exact majority agreement, but the disagreement itself is still minor.
+
+
+discrepancy_class <- function(
+  question,
+  codes
+) {
+
+  x <- codes[
+    !is.na(codes)
+  ]
+
+  if (length(x) < 2) {
+    return(NA_character_)
+  }
+
+  u <- unique(x)
+
+  if (length(u) == 1) {
+    return("No discrepancy")
+  }
+
+  if (length(u) == 3) {
+    return("Major discrepancy")
+  }
+
+  if (question == "Q1") {
+
+    if (
+      all(
+        u %in%
+          c("1", "2")
+      )
+    ) {
+      return(
+        "Minor discrepancy"
+      )
+    }
+
+    return(
+      "Major discrepancy"
+    )
+  }
+
+  if (question == "Q2") {
+
+    if (
+      all(
+        u %in%
+          c("1", "2")
+      )
+    ) {
+      return(
+        "Minor discrepancy"
+      )
+    }
+
+    return(
+      "Major discrepancy"
+    )
+  }
+
+  if (question == "Q3") {
+    return(
+      "Major discrepancy"
+    )
+  }
+
+  "Major discrepancy"
+}
+
+
+# Audit known reviewer-entry error:
+# Q3 = 3 is not a valid Q3 response and is treated as unresolved
+q3_code3_audit <- df_compare %>%
+  dplyr::select(
+    SampleID,
+    sample_label,
+    Taxon,
+    Q3_1,
+    Q3_2,
+    Q3_3
+  ) %>%
+  tidyr::pivot_longer(
+    cols = c(Q3_1, Q3_2, Q3_3),
+    names_to = "Reviewer",
+    values_to = "Raw_Q3"
+  ) %>%
+  dplyr::mutate(
+    Reviewer = dplyr::recode(
+      Reviewer,
+      Q3_1 = "Rev1",
+      Q3_2 = "Rev2",
+      Q3_3 = "Rev3"
+    ),
+    Raw_Q3 = trimws(as.character(Raw_Q3))
+  ) %>%
+  dplyr::filter(
+    Raw_Q3 == "3"
+  )
+
+q3_code3_audit
+
+readr::write_tsv(
+  q3_code3_audit,
+  file.path(
+    dir_tab,
+    "audit_Q3_code3_recoded_as_unresolved.tsv"
+  )
+)
+
+
+agreement_df <- df_compare %>%
+  dplyr::mutate(
+    EvalID = dplyr::row_number()
+  ) %>%
+  dplyr::select(
+  EvalID,
+  SampleID,
+  sample_label,
+  Taxon,
+  Type_of_sample,
+  Sample_category,
+  Sample_site,
+  Prosthetic,
+  Paraffin,
+  specimen,
+  dplyr::matches("^Q[1-4]_[123]$")
+  ) %>%
+  tidyr::pivot_longer(
+    dplyr::matches("^Q[1-4]_[123]$"),
+    names_to = c(
+      "Question",
+      "Reviewer"
+    ),
+    names_pattern =
+      "(Q[1-4])_([123])",
+    values_to =
+      "Response_raw"
+  ) %>%
+  dplyr::mutate(
+
+  # Q3 = 3 was an invalid reviewer entry.
+  # Treat as non-informative / unresolved.
+  Response = dplyr::case_when(
+
+    Question == "Q3" &
+      trimws(as.character(Response_raw)) == "3" ~
+      NA_character_,
+
+    TRUE ~
+      clean_code(Response_raw)
+  ),
+
+  Question = factor(
+    Question,
+    levels = paste0("Q", 1:4)
+  ),
+
+  Reviewer = paste0(
+    "Rev",
+    Reviewer
+  )
+) %>%
+  dplyr::select(
+    -Response_raw
+  ) %>%
+  tidyr::pivot_wider(
+    names_from =
+      Reviewer,
+    values_from =
+      Response
+  ) %>%
+  dplyr::rowwise() %>%
+
+dplyr::mutate(
+
+  n_informative =
+    sum(
+      !is.na(
+        c(
+          Rev1,
+          Rev2,
+          Rev3
+        )
+      )
+    ),
+
+  Consensus =
+    if (
+      as.character(Question) %in%
+        c("Q1", "Q2", "Q3")
+    ) {
+
+      consensus_of(
+        c(
+          Rev1,
+          Rev2,
+          Rev3
+        )
+      )
+
+    } else {
+
+      NA_character_
+    },
+
+  Agreement =
+    if (
+      as.character(Question) %in%
+        c("Q1", "Q2", "Q3")
+    ) {
+
+      agreement_class(
+        as.character(Question),
+        c(
+          Rev1,
+          Rev2,
+          Rev3
+        )
+      )
+
+    } else {
+
+      NA_character_
+    },
+
+  Discrepancy =
+    if (
+      as.character(Question) %in%
+        c("Q1", "Q2", "Q3")
+    ) {
+
+      discrepancy_class(
+        as.character(Question),
+        c(
+          Rev1,
+          Rev2,
+          Rev3
+        )
+      )
+
+    } else {
+
+      NA_character_
+    }
+) %>%
+
+dplyr::ungroup()
+
+
+readr::write_tsv(
+  agreement_df,
+  file.path(
+    dir_tab,
+    "Section3_expert_agreement_long.tsv"
+  )
+)
+
+# Q4 no longer receives an expert consensus, agreement class, or discrepancy classification. this allows us to use those reviewer responses as a quality-control / follow-up audit, rather than calling them the patient outcome.
+```
+
+## 3.4 Inter-rater reliability
+
+Fleiss' κ is estimated using evaluations with complete ratings from all three
+reviewers. Pairwise Cohen's κ uses all available complete pairs for each reviewer
+pair.
+
+```{r inter-rater-reliability}
+pairwise_kappa <- function(
+  d,
+  reviewer_a,
+  reviewer_b
+) {
+
+  sub <- d %>%
+    dplyr::select(
+      dplyr::all_of(
+        c(
+          reviewer_a,
+          reviewer_b
+        )
+      )
+    ) %>%
+    tidyr::drop_na()
+
+  if (
+    nrow(sub) < 5 ||
+      length(
+        unique(
+          unlist(
+            sub,
+            use.names = FALSE
+          )
+        )
+      ) < 2
+  ) {
+    return(
+      tibble::tibble(
+        n = nrow(sub),
+        kappa = NA_real_
+      )
+    )
+  }
+
+  k <- irr::kappa2(
+    as.data.frame(sub)
+  )
+
+  tibble::tibble(
+    n = nrow(sub),
+    kappa = as.numeric(k$value)
+  )
+}
+
+irr_by_question <- agreement_df %>%
+
+  dplyr::filter(
+    Question %in%
+      c("Q1", "Q2", "Q3")
+  ) %>%
+
+  dplyr::group_by(
+    Question
+  ) %>%
+  dplyr::group_modify(
+    function(d, key) {
+
+      m <- as.matrix(
+        d[
+          ,
+          c(
+            "Rev1",
+            "Rev2",
+            "Rev3"
+          )
+        ]
+      )
+
+      complete3 <- stats::complete.cases(
+        m
+      )
+
+      m3 <- m[
+        complete3,
+        ,
+        drop = FALSE
+      ]
+
+      if (
+        nrow(m3) >= 5 &&
+          length(
+            unique(
+              as.vector(
+                m3
+              )
+            )
+          ) >= 2
+      ) {
+
+        fk <- irr::kappam.fleiss(
+          as.data.frame(
+            m3
+          )
+        )
+
+        fleiss_kappa <-
+          as.numeric(
+            fk$value
+          )
+
+        fleiss_p <-
+          as.numeric(
+            fk$p.value
+          )
+
+      } else {
+
+        fleiss_kappa <- NA_real_
+        fleiss_p <- NA_real_
+      }
+
+      k12 <- pairwise_kappa(
+        d,
+        "Rev1",
+        "Rev2"
+      )
+
+      k13 <- pairwise_kappa(
+        d,
+        "Rev1",
+        "Rev3"
+      )
+
+      k23 <- pairwise_kappa(
+        d,
+        "Rev2",
+        "Rev3"
+      )
+
+      tibble::tibble(
+        n_complete_3reviewer =
+          nrow(m3),
+        fleiss_kappa =
+          round(
+            fleiss_kappa,
+            3
+          ),
+        fleiss_p =
+          signif(
+            fleiss_p,
+            3
+          ),
+        n_pair_12 =
+          k12$n,
+        kappa_12 =
+          round(
+            k12$kappa,
+            3
+          ),
+        n_pair_13 =
+          k13$n,
+        kappa_13 =
+          round(
+            k13$kappa,
+            3
+          ),
+        n_pair_23 =
+          k23$n,
+        kappa_23 =
+          round(
+            k23$kappa,
+            3
+          )
+      )
+    }
+  ) %>%
+  dplyr::ungroup()
+
+irr_by_question
+
+writexl::write_xlsx(
+  irr_by_question,
+  file.path(
+    dir_tab,
+    "TableS_inter_reviewer_reliability.xlsx"
+  )
+)
+```
+
+# FIGURE 2 — SOURCE SUMMARIES
+
+# Build all objects required by the display layer from
+# agreement_df. These are analytical source objects
+
+```{r}
+# A. Individual reviewer responses
+
+response_summary <- agreement_df %>%
+
+  dplyr::select(
+    Question,
+    Rev1,
+    Rev2,
+    Rev3
+  ) %>%
+
+  tidyr::pivot_longer(
+    cols = c(
+      Rev1,
+      Rev2,
+      Rev3
+    ),
+    names_to = "Reviewer",
+    values_to = "Response_code"
+  ) %>%
+
+  dplyr::mutate(
+    Response_code = dplyr::if_else(
+      is.na(Response_code),
+      "Unresolved",
+      as.character(Response_code)
+    )
+  ) %>%
+
+  dplyr::count(
+    Question,
+    Reviewer,
+    Response_code,
+    name = "n"
+  ) %>%
+
+  tidyr::complete(
+    Question,
+    Reviewer,
+    Response_code = c(
+      "1",
+      "2",
+      "3",
+      "4",
+      "Unresolved"
+    ),
+    fill = list(
+      n = 0
+    )
+  ) %>%
+
+  dplyr::group_by(
+    Question,
+    Reviewer
+  ) %>%
+
+  dplyr::mutate(
+    Percent = n / sum(n)
+  ) %>%
+
+  dplyr::ungroup()
+
+# B. Inter-reviewer agreement
+
+agreement_levels <- c(
+  "Full agreement (3/3)",
+  "Majority agreement (2/3)",
+  "No majority",
+  "Insufficient information (1/3 informative)",
+  "Unresolved (0/3 informative)"
+)
+
+agreement_summary <- agreement_df %>%
+
+  dplyr::filter(
+    Question %in%
+      c("Q1", "Q2", "Q3")
+  ) %>%
+
+  dplyr::mutate(
+    Agreement = factor(
+      Agreement,
+      levels = agreement_levels
+    )
+  ) %>%
+
+  dplyr::count(
+    Question,
+    Agreement,
+    .drop = FALSE,
+    name = "n"
+  ) %>%
+
+  dplyr::group_by(
+    Question
+  ) %>%
+
+  dplyr::mutate(
+    Percent = n / sum(n)
+  ) %>%
+
+  dplyr::ungroup()
+
+# C. Clinical severity of disagreement
+discrepancy_levels <- c(
+  "No discrepancy",
+  "Minor discrepancy",
+  "Major discrepancy"
+)
+
+discrepancy_summary <- agreement_df %>%
+
+  dplyr::filter(
+    Question %in%
+      c("Q1", "Q2", "Q3"),
+    n_informative >= 2
+  ) %>%
+
+  dplyr::mutate(
+    Discrepancy = factor(
+      Discrepancy,
+      levels = discrepancy_levels
+    )
+  ) %>%
+
+  dplyr::count(
+    Question,
+    Discrepancy,
+    .drop = FALSE,
+    name = "n"
+  ) %>%
+
+  dplyr::group_by(
+    Question
+  ) %>%
+
+  dplyr::mutate(
+    Percent = n / sum(n)
+  ) %>%
+
+  dplyr::ungroup()
+
+# D. Final Q1 majority adjudication
+q1_binary <- function(codes) {
+
+  x <- codes[
+    !is.na(codes)
+  ]
+
+  binary <- dplyr::case_when(
+    x %in% c("1", "2") ~ "Pathogen",
+    x == "3" ~ "Contaminant",
+    TRUE ~ NA_character_
+  )
+
+  binary <- binary[
+    !is.na(binary)
+  ]
+
+  if (length(binary) < 2) {
+    return(NA_character_)
+  }
+
+  if (
+    sum(binary == "Pathogen") >= 2
+  ) {
+    return("Pathogen")
+  }
+
+  if (
+    sum(binary == "Contaminant") >= 2
+  ) {
+    return("Contaminant")
+  }
+
+  NA_character_
+}
+
+
+expert_q1 <- agreement_df %>%
+
+  dplyr::filter(
+    Question == "Q1"
+  ) %>%
+
+  dplyr::rowwise() %>%
+
+  dplyr::mutate(
+    Verdict = q1_binary(
+      c(
+        Rev1,
+        Rev2,
+        Rev3
+      )
+    )
+  ) %>%
+
+  dplyr::ungroup()
+
+
+
+# Export final Q1 adjudication for Figure 1 annotation
+stopifnot(
+  all(
+    c(
+      "SampleID",
+      "sample_label",
+      "Taxon",
+      "Verdict"
+    ) %in% names(expert_q1)
+  )
+)
+
+
+# Supplementary figure: expert-adjudicated pathogens
+# by validated specimen category
+# Unit: clinical specimen, not taxon
+
+
+q1_by_specimen <- expert_q1 %>%
+  dplyr::group_by(
+    sample_label,
+    Sample_category,
+    Sample_site,
+    Prosthetic
+  ) %>%
+  dplyr::summarise(
+    n_taxa_evaluated = dplyr::n(),
+
+    n_resolved = sum(
+      Verdict %in% c("Pathogen", "Contaminant")
+    ),
+
+    n_pathogens = sum(
+      Verdict == "Pathogen",
+      na.rm = TRUE
+    ),
+
+    n_contaminants = sum(
+      Verdict == "Contaminant",
+      na.rm = TRUE
+    ),
+
+    n_unresolved = sum(is.na(Verdict)),
+
+    any_pathogen = n_pathogens >= 1,
+
+    .groups = "drop"
+  )
+
+stopifnot(
+  nrow(q1_by_specimen) == 136L,
+  sum(q1_by_specimen$n_taxa_evaluated) == 500L,
+  sum(q1_by_specimen$n_pathogens) == 270L,
+  sum(q1_by_specimen$n_contaminants) == 116L,
+  sum(q1_by_specimen$n_unresolved) == 114L
+)
+
+
+stopifnot(
+  nrow(q1_by_specimen) == 136L
+)
+
+# Denominator: specimens with at least one resolved Q1 call
+q1_category_summary <- q1_by_specimen %>%
+  dplyr::group_by(Sample_category) %>%
+  dplyr::summarise(
+    n_total = dplyr::n(),
+    n_evaluable = sum(n_resolved > 0),
+    n_with_pathogen = sum(any_pathogen & n_resolved > 0),
+    pct_with_pathogen = dplyr::if_else(
+      n_evaluable > 0,
+      100 * n_with_pathogen / n_evaluable,
+      NA_real_
+    ),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(desc(n_total))
+
+print(q1_category_summary, n = Inf)
+
+p_q1_by_category <- q1_category_summary %>%
+  dplyr::filter(n_evaluable > 0) %>%
+  ggplot2::ggplot(
+    ggplot2::aes(
+      x = reorder(Sample_category, pct_with_pathogen),
+      y = pct_with_pathogen
+    )
+  ) +
+  ggplot2::geom_col(
+    fill = "#4477AA",
+    width = 0.65
+  ) +
+  ggplot2::geom_text(
+    ggplot2::aes(
+      label = paste0(
+        n_with_pathogen, "/", n_evaluable
+      )
+    ),
+    hjust = -0.15,
+    size = 3.4
+  ) +
+  ggplot2::coord_flip() +
+  ggplot2::scale_y_continuous(
+    limits = c(0, 110),
+    breaks = seq(0, 100, 25)
+  ) +
+  ggplot2::labs(
+    x = NULL,
+    y = "Specimens with ≥1 Q1-adjudicated pathogen (%)",
+    title = "Pathogen detection by specimen category"
+  ) +
+  ggplot2::theme_classic(base_size = 11)
+
+print(p_q1_by_category)
+
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "FigS_Q1_pathogens_by_specimen_category.pdf"
+  ),
+  p_q1_by_category,
+  width = 7,
+  height = 4.5
+)
+
+writexl::write_xlsx(
+  q1_category_summary,
+  file.path(
+    dir_tab,
+    "TableS_Q1_by_specimen_category.xlsx"
+  )
+)
+
+q1_site_summary <- q1_by_specimen %>%
+  dplyr::group_by(Sample_site) %>%
+  dplyr::summarise(
+    n_total = dplyr::n(),
+    n_evaluable = sum(n_resolved > 0),
+    n_with_pathogen = sum(any_pathogen & n_resolved > 0),
+    pct_with_pathogen = dplyr::if_else(
+      n_evaluable > 0,
+      100 * n_with_pathogen / n_evaluable,
+      NA_real_
+    ),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(desc(n_total))
+
+print(q1_site_summary, n = Inf)
+
+writexl::write_xlsx(
+  q1_site_summary,
+  file.path(
+    dir_tab,
+    "TableS_Q1_by_anatomical_site.xlsx"
+  )
+)
+
+q1_prosthetic_summary <- q1_by_specimen %>%
+  dplyr::filter(
+    Prosthetic %in% c("Yes", "No")
+  ) %>%
+  dplyr::group_by(Prosthetic) %>%
+  dplyr::summarise(
+    n_total = dplyr::n(),
+    n_evaluable = sum(n_resolved > 0),
+    n_with_pathogen = sum(any_pathogen & n_resolved > 0),
+    pct_with_pathogen = dplyr::if_else(
+      n_evaluable > 0,
+      100 * n_with_pathogen / n_evaluable,
+      NA_real_
+    ),
+    .groups = "drop"
+  )
+
+print(q1_prosthetic_summary)
+
+writexl::write_xlsx(
+  q1_prosthetic_summary,
+  file.path(
+    dir_tab,
+    "TableS_Q1_prosthetic_context.xlsx"
+  )
+)
+
+FIG1_Q1_BRIDGE <- file.path(
+  dir_tab,
+  "VALPOLY_final_Q1_taxon_bridge.rds"
+)
+
+fig1_q1_bridge <- expert_q1 %>%
+  dplyr::transmute(
+
+    Expert_SampleID =
+      stringr::str_trim(
+        as.character(SampleID)
+      ),
+
+    sample_label =
+      as.character(sample_label),
+
+    Taxon_expert =
+      as.character(Taxon),
+
+    q1_verdict =
+      dplyr::coalesce(
+        as.character(Verdict),
+        "Unresolved"
+      )
+  )
+
+saveRDS(
+  fig1_q1_bridge,
+  FIG1_Q1_BRIDGE
+)
+
+message(
+  "Final Q1 bridge written to: ",
+  FIG1_Q1_BRIDGE
+)
+
+###################  for TABLE S3C #####################
+# Change in inferred infection complexity
+#
+# Purpose:
+# Compare the routine ePCR classification with the number of
+# expert-adjudicated 16S pathogens at specimen level.
+#
+# IMPORTANT:
+# - no 16S detection is NOT interpreted as "0-pathogen infection"
+# - unresolved Q1 calls are NOT treated as contaminants
+# - complexity is classified only when the mono/poly boundary
+#   can be determined despite unresolved calls
+# - PolyM_WR and PolyM_NR remain identifiable separately
+
+# TABLE S3C
+# Change in inferred infection complexity after expert
+# adjudication of 16S detections
+#
+# Run AFTER:
+#   - expert_q1
+#   - df_valpoly
+#   - sample_tbl
+#   - prop_ci
+#   - dir_tab
+#   - dir_fig
+# have been created.
+
+# The code explicitly distinguishes:
+# - monomicrobial → ≥2 expert-adjudicated pathogens;
+# - polymicrobial → expert-inferred non-polymicrobial;
+# - ePCR-negative → ≥1 expert-adjudicated pathogen;
+# - paired mono/poly classification with exact McNemar testing.
+
+# 0. Required objects
+
+complexity_required <- c(
+  "expert_q1",
+  "df_valpoly",
+  "sample_tbl",
+  "prop_ci",
+  "dir_tab",
+  "dir_fig"
+)
+
+complexity_missing <- complexity_required[
+  !vapply(
+    complexity_required,
+    exists,
+    logical(1),
+    inherits = TRUE
+  )
+]
+
+if (length(complexity_missing)) {
+  stop(
+    "Table S3C requires: ",
+    paste(complexity_missing, collapse = ", ")
+  )
+}
+
+dir.create(
+  dir_tab,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+dir.create(
+  dir_fig,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+# 1. Map expert samples to sequencing SampleID
+complexity_samplekey <- function(x) {
+  x %>%
+    as.character() %>%
+    stringr::str_trim() %>%
+    stringr::str_remove("^\\+") %>%
+    stringr::str_to_lower()
+}
+
+
+complexity_crosswalk <- df_valpoly %>%
+  dplyr::transmute(
+    sample_label_key =
+      complexity_samplekey(
+        sample_label
+      ),
+
+    SampleID_seq =
+      stringr::str_trim(
+        as.character(Sample)
+      )
+  ) %>%
+  dplyr::filter(
+    !is.na(sample_label_key),
+    sample_label_key != "",
+    !is.na(SampleID_seq),
+    SampleID_seq != ""
+  ) %>%
+  dplyr::distinct()
+
+
+# Audit one-to-one mapping
+complexity_crosswalk_conflict <- complexity_crosswalk %>%
+  dplyr::count(
+    sample_label_key,
+    name = "n"
+  ) %>%
+  dplyr::filter(
+    n > 1
+  )
+
+if (nrow(complexity_crosswalk_conflict)) {
+  print(
+    complexity_crosswalk_conflict
+  )
+
+  stop(
+    "Table S3C: a sample label maps to >1 sequencing SampleID."
+  )
+}
+
+
+# 2. Final Q1 adjudication mapped to sequencing samples
+complexity_q1 <- expert_q1 %>%
+
+  dplyr::transmute(
+
+    Expert_SampleID =
+      as.character(SampleID),
+
+    sample_label =
+      as.character(sample_label),
+
+    Taxon =
+      as.character(Taxon),
+
+    Verdict =
+      dplyr::coalesce(
+        as.character(Verdict),
+        "Unresolved"
+      ),
+
+    sample_label_key =
+      complexity_samplekey(
+        sample_label
+      )
+  ) %>%
+
+  dplyr::left_join(
+    complexity_crosswalk,
+    by = "sample_label_key"
+  ) %>%
+
+  dplyr::mutate(
+
+    # Fallback only when expert SampleID already equals
+    # sequencing SampleID
+    SampleID_seq =
+      dplyr::coalesce(
+
+        SampleID_seq,
+
+        dplyr::if_else(
+          Expert_SampleID %in%
+            as.character(
+              sample_tbl$SampleID
+            ),
+
+          Expert_SampleID,
+
+          NA_character_
+        )
+      )
+  )
+
+
+# Audit unmapped expert records
+complexity_unmatched <- complexity_q1 %>%
+  dplyr::filter(
+    is.na(SampleID_seq)
+  ) %>%
+  dplyr::distinct(
+    Expert_SampleID,
+    sample_label
+  )
+
+if (nrow(complexity_unmatched)) {
+  print(
+    complexity_unmatched
+  )
+
+  stop(
+    "Table S3C: some expert Q1 records could not be mapped ",
+    "to sequencing SampleID."
+  )
+}
+
+
+# Audit duplicate specimen × taxon records
+complexity_duplicates <- complexity_q1 %>%
+  dplyr::count(
+    SampleID_seq,
+    Taxon,
+    name = "n"
+  ) %>%
+  dplyr::filter(
+    n > 1
+  )
+
+if (nrow(complexity_duplicates)) {
+  print(
+    complexity_duplicates
+  )
+
+  stop(
+    "Table S3C: duplicated SampleID × Taxon after mapping."
+  )
+}
+
+
+# 3. Q1 counts per specimen
+complexity_q1_by_sample <- complexity_q1 %>%
+
+  dplyr::group_by(
+    SampleID = SampleID_seq
+  ) %>%
+
+  dplyr::summarise(
+
+    n_Q1_evaluated =
+      dplyr::n(),
+
+    n_Q1_resolved =
+      sum(
+        Verdict %in%
+          c(
+            "Pathogen",
+            "Contaminant"
+          )
+      ),
+
+    n_Q1_pathogens =
+      sum(
+        Verdict == "Pathogen"
+      ),
+
+    n_Q1_contaminants =
+      sum(
+        Verdict == "Contaminant"
+      ),
+
+    n_Q1_unresolved =
+      sum(
+        Verdict == "Unresolved"
+      ),
+
+    .groups =
+      "drop"
+  )
+
+
+# 4. One row per clinical specimen
+infection_complexity_per_specimen <- sample_tbl %>%
+
+  dplyr::filter(
+    group_code %in%
+      c(
+        "ePCR_pos",
+        "ePCR_neg",
+        "PolyM_WR",
+        "PolyM_NR"
+      )
+  ) %>%
+
+  dplyr::transmute(
+
+    SampleID =
+      as.character(
+        SampleID
+      ),
+
+    ePCR_group =
+      as.character(
+        group_code
+      ),
+
+    n_16S_taxa =
+      as.integer(
+        n_taxa
+      ),
+
+    s16_positive =
+      as.logical(
+        s16_positive
+      )
+  ) %>%
+
+  dplyr::left_join(
+    complexity_q1_by_sample,
+    by = "SampleID"
+  ) %>%
+
+  dplyr::mutate(
+
+    # Samples without expert Q1 rows receive zero counts
+    dplyr::across(
+      c(
+        n_Q1_evaluated,
+        n_Q1_resolved,
+        n_Q1_pathogens,
+        n_Q1_contaminants,
+        n_Q1_unresolved
+      ),
+      ~ dplyr::coalesce(
+        as.integer(.x),
+        0L
+      )
+    ),
+
+# Bounds imposed by unresolved Q1 calls
+    min_possible_pathogens =
+      n_Q1_pathogens,
+
+    max_possible_pathogens =
+      n_Q1_pathogens +
+      n_Q1_unresolved,
+
+    # Presence of >=1 expert-adjudicated pathogen
+    pathogen_presence =
+      dplyr::case_when(
+
+        n_Q1_pathogens >= 1 ~
+          ">=1 adjudicated pathogen",
+
+        n_Q1_evaluated == 0 ~
+          "Not evaluable",
+
+        n_Q1_unresolved == 0 ~
+          "No adjudicated pathogen",
+
+        TRUE ~
+          "Indeterminate because of unresolved Q1"
+      ),
+
+    
+    # Robust infection-complexity classification
+    #
+    # Polymicrobial:
+    #   >=2 definite adjudicated pathogens
+    #
+    # Non-polymicrobial:
+    #   even if ALL unresolved calls were pathogens,
+    #   <=1 pathogen would still be possible
+    #
+    # Otherwise:
+    #   unresolved Q1 could change classification
+   
+    complexity_binary =
+      dplyr::case_when(
+
+        n_Q1_evaluated == 0 ~
+          NA_character_,
+
+        min_possible_pathogens >= 2 ~
+          "Polymicrobial",
+
+        max_possible_pathogens <= 1 ~
+          "Non-polymicrobial",
+
+        TRUE ~
+          NA_character_
+      ),
+
+
+    complexity_status =
+      dplyr::case_when(
+
+        n_Q1_evaluated == 0 &
+          n_16S_taxa == 0 ~
+          "No 16S detection / no Q1 evaluation",
+
+        n_Q1_evaluated == 0 &
+          n_16S_taxa > 0 ~
+          "16S detected but no Q1 evaluation",
+
+        min_possible_pathogens >= 2 ~
+          "Polymicrobial (>=2 adjudicated pathogens)",
+
+        max_possible_pathogens <= 1 ~
+          "Non-polymicrobial (<=1 possible pathogen)",
+
+        TRUE ~
+          paste0(
+            "Indeterminate: unresolved Q1 could change ",
+            "mono/poly classification"
+          )
+      ),
+
+    # Routine diagnostic classification
+    ePCR_complexity =
+      dplyr::case_when(
+
+        ePCR_group == "ePCR_pos" ~
+          "Monomicrobial",
+
+        ePCR_group %in%
+          c(
+            "PolyM_WR",
+            "PolyM_NR"
+          ) ~
+          "Polymicrobial",
+
+        ePCR_group == "ePCR_neg" ~
+          "Negative",
+
+        TRUE ~
+          NA_character_
+      )
+  )
+
+
+saveRDS(
+  infection_complexity_per_specimen,
+  file.path(
+    dir_tab,
+    "VALPOLY_frozen_infection_complexity.rds"
+  )
+)
+
+# 5. Audit summaries
+complexity_group_summary <- infection_complexity_per_specimen %>%
+
+  dplyr::group_by(
+    ePCR_group
+  ) %>%
+
+  dplyr::summarise(
+
+    n_total =
+      dplyr::n(),
+
+    n_16S_positive =
+      sum(
+        n_16S_taxa > 0
+      ),
+
+    n_with_Q1 =
+      sum(
+        n_Q1_evaluated > 0
+      ),
+
+    n_with_resolved_Q1 =
+      sum(
+        n_Q1_resolved > 0
+      ),
+
+    n_classifiable =
+      sum(
+        !is.na(
+          complexity_binary
+        )
+      ),
+
+    n_polymicrobial =
+      sum(
+        complexity_binary ==
+          "Polymicrobial",
+        na.rm = TRUE
+      ),
+
+    n_non_polymicrobial =
+      sum(
+        complexity_binary ==
+          "Non-polymicrobial",
+        na.rm = TRUE
+      ),
+
+    n_indeterminate =
+      sum(
+        n_Q1_evaluated > 0 &
+          is.na(
+            complexity_binary
+          )
+      ),
+
+    n_with_at_least_1_pathogen =
+      sum(
+        n_Q1_pathogens >= 1
+      ),
+
+    .groups =
+      "drop"
+  )
+
+complexity_unresolved_summary <- infection_complexity_per_specimen %>%
+
+  dplyr::group_by(
+    ePCR_group
+  ) %>%
+
+  dplyr::summarise(
+
+    specimens_with_unresolved_Q1 =
+      sum(
+        n_Q1_unresolved > 0
+      ),
+
+    classification_changed_to_indeterminate =
+      sum(
+        n_Q1_evaluated > 0 &
+          is.na(
+            complexity_binary
+          )
+      ),
+
+    .groups =
+      "drop"
+  )
+
+complexity_group_summary
+complexity_unresolved_summary
+
+# 6. Descriptive transition endpoints
+complexity_key_results <- dplyr::bind_rows(
+
+  # Routine monomicrobial -> expert-derived polymicrobial
+  infection_complexity_per_specimen %>%
+    dplyr::filter(
+      ePCR_group == "ePCR_pos",
+      !is.na(
+        complexity_binary
+      )
+    ) %>%
+    dplyr::summarise(
+      Endpoint =
+        paste0(
+          "ePCR monomicrobial -> ",
+          "expert-inferred polymicrobial"
+        ),
+
+      x =
+        sum(
+          complexity_binary ==
+            "Polymicrobial"
+        ),
+
+      n =
+        dplyr::n()
+    ),
+
+  # PolyM_WR -> expert-derived non-polymicrobial
+  infection_complexity_per_specimen %>%
+    dplyr::filter(
+      ePCR_group == "PolyM_WR",
+      !is.na(
+        complexity_binary
+      )
+    ) %>%
+    dplyr::summarise(
+      Endpoint =
+        paste0(
+          "PolyM_WR -> ",
+          "expert-inferred non-polymicrobial"
+        ),
+
+      x =
+        sum(
+          complexity_binary ==
+            "Non-polymicrobial"
+        ),
+
+      n =
+        dplyr::n()
+    ),
+
+  # PolyM_NR -> expert-derived non-polymicrobial
+  infection_complexity_per_specimen %>%
+    dplyr::filter(
+      ePCR_group == "PolyM_NR",
+      !is.na(
+        complexity_binary
+      )
+    ) %>%
+    dplyr::summarise(
+      Endpoint =
+        paste0(
+          "PolyM_NR -> ",
+          "expert-inferred non-polymicrobial"
+        ),
+
+      x =
+        sum(
+          complexity_binary ==
+            "Non-polymicrobial"
+        ),
+
+      n =
+        dplyr::n()
+    ),
+
+
+  # Both routine polymicrobial groups pooled
+  infection_complexity_per_specimen %>%
+    dplyr::filter(
+      ePCR_group %in%
+        c(
+          "PolyM_WR",
+          "PolyM_NR"
+        ),
+      !is.na(
+        complexity_binary
+      )
+    ) %>%
+    dplyr::summarise(
+      Endpoint =
+        paste0(
+          "All ePCR polymicrobial -> ",
+          "expert-inferred non-polymicrobial"
+        ),
+
+      x =
+        sum(
+          complexity_binary ==
+            "Non-polymicrobial"
+        ),
+
+      n =
+        dplyr::n()
+    ),
+
+  # ePCR-negative -> >=1 expert-adjudicated pathogen
+  # Denominator:
+  # specimens with at least one RESOLVED Q1 assessment
+  infection_complexity_per_specimen %>%
+    dplyr::filter(
+      ePCR_group == "ePCR_neg",
+      n_Q1_resolved > 0
+    ) %>%
+    dplyr::summarise(
+      Endpoint =
+        paste0(
+          "ePCR-negative -> >=1 ",
+          "expert-adjudicated pathogen"
+        ),
+
+      x =
+        sum(
+          n_Q1_pathogens >= 1
+        ),
+
+      n =
+        dplyr::n()
+    )
+) %>%
+
+  dplyr::rowwise() %>%
+
+  dplyr::mutate(
+
+    ci =
+      list(
+        prop_ci(
+          x,
+          n
+        )
+      ),
+
+    Estimate =
+      ci$est,
+
+    Lower =
+      ci$lo,
+
+    Upper =
+      ci$hi,
+
+    Result =
+      sprintf(
+        "%d/%d (%.1f%%; 95%% CI %.1f–%.1f)",
+        x,
+        n,
+        Estimate,
+        Lower,
+        Upper
+      )
+  ) %>%
+
+  dplyr::ungroup() %>%
+
+  dplyr::select(
+    Endpoint,
+    x,
+    n,
+    Estimate,
+    Lower,
+    Upper,
+    Result
+  )
+
+
+complexity_key_results
+
+# 7. Exact McNemar helper
+exact_mcnemar_complexity <- function(dat) {
+
+  d <- dat %>%
+    dplyr::filter(
+      !is.na(
+        ePCR_binary
+      ),
+      !is.na(
+        complexity_binary
+      )
+    )
+
+
+  tab <- table(
+
+    ePCR =
+      factor(
+        d$ePCR_binary,
+        levels =
+          c(
+            "Non-polymicrobial",
+            "Polymicrobial"
+          )
+      ),
+
+    `16S + expert` =
+      factor(
+        d$complexity_binary,
+        levels =
+          c(
+            "Non-polymicrobial",
+            "Polymicrobial"
+          )
+      )
+  )
+  # Discordant pairs
+  b <- unname(
+    tab[
+      "Non-polymicrobial",
+      "Polymicrobial"
+    ]
+  )
+
+  c <- unname(
+    tab[
+      "Polymicrobial",
+      "Non-polymicrobial"
+    ]
+  )
+
+
+  # Exact McNemar = exact binomial test on discordant pairs
+  p_exact <- if (
+    (b + c) > 0
+  ) {
+
+    stats::binom.test(
+      x =
+        b,
+
+      n =
+        b + c,
+
+      p =
+        0.5,
+
+      alternative =
+        "two.sided"
+    )$p.value
+
+  } else {
+
+    1
+  }
+  list(
+    table =
+      tab,
+
+    n =
+      sum(
+        tab
+      ),
+
+    b =
+      b,
+
+    c =
+      c,
+
+    p_exact =
+      p_exact
+  )
+}
+
+
+# 8. Primary paired comparison
+# Only groups with an interpretable routine organism-level
+# mono/poly classification:
+#
+# ePCR_pos = routine monomicrobial
+# PolyM_WR = routine polymicrobial
+mcnemar_reference_available_dat <-
+  infection_complexity_per_specimen %>%
+
+  dplyr::filter(
+    ePCR_group %in%
+      c(
+        "ePCR_pos",
+        "PolyM_WR"
+      )
+  ) %>%
+
+  dplyr::mutate(
+
+    ePCR_binary =
+      dplyr::case_when(
+
+        ePCR_group ==
+          "ePCR_pos" ~
+          "Non-polymicrobial",
+
+        ePCR_group ==
+          "PolyM_WR" ~
+          "Polymicrobial"
+      )
+  )
+
+
+mcnemar_reference_available <-
+  exact_mcnemar_complexity(
+    mcnemar_reference_available_dat
+  )
+
+
+mcnemar_reference_available$table
+mcnemar_reference_available$p_exact
+
+# 9. Sensitivity paired comparison including PolyM_NR
+mcnemar_all_poly_dat <-
+  infection_complexity_per_specimen %>%
+
+  dplyr::filter(
+    ePCR_group %in%
+      c(
+        "ePCR_pos",
+        "PolyM_WR",
+        "PolyM_NR"
+      )
+  ) %>%
+
+  dplyr::mutate(
+
+    ePCR_binary =
+      dplyr::case_when(
+
+        ePCR_group ==
+          "ePCR_pos" ~
+          "Non-polymicrobial",
+
+        ePCR_group %in%
+          c(
+            "PolyM_WR",
+            "PolyM_NR"
+          ) ~
+          "Polymicrobial"
+      )
+  )
+
+
+mcnemar_all_poly <-
+  exact_mcnemar_complexity(
+    mcnemar_all_poly_dat
+  )
+
+
+mcnemar_all_poly$table
+mcnemar_all_poly$p_exact
+
+# 10. Publication-table helper
+format_mcnemar_row <- function(
+  obj,
+  label
+) {
+
+  tab <- obj$table
+
+
+  nn <- unname(
+    tab[
+      "Non-polymicrobial",
+      "Non-polymicrobial"
+    ]
+  )
+
+  np <- unname(
+    tab[
+      "Non-polymicrobial",
+      "Polymicrobial"
+    ]
+  )
+
+  pn <- unname(
+    tab[
+      "Polymicrobial",
+      "Non-polymicrobial"
+    ]
+  )
+
+  pp <- unname(
+    tab[
+      "Polymicrobial",
+      "Polymicrobial"
+    ]
+  )
+
+
+  tibble::tibble(
+
+    Section =
+      "Paired mono-/polymicrobial classification",
+
+    Outcome =
+      label,
+
+    Result =
+      sprintf(
+        paste0(
+          "N=%d; concordant non-polymicrobial=%d; ",
+          "mono→poly=%d; poly→non-poly=%d; ",
+          "concordant polymicrobial=%d"
+        ),
+        obj$n,
+        nn,
+        np,
+        pn,
+        pp
+      ),
+
+    `Exact McNemar p` =
+      ifelse(
+        obj$p_exact < 0.001,
+
+        format(
+          obj$p_exact,
+          scientific = TRUE,
+          digits = 3
+        ),
+
+        sprintf(
+          "%.4f",
+          obj$p_exact
+        )
+      )
+  )
+}
+
+# 11. Build Table S3C source
+table_s3c_transitions <- complexity_key_results %>%
+
+  dplyr::transmute(
+
+    Section =
+      "Change in inferred infection complexity",
+
+    Outcome =
+      dplyr::recode(
+
+        Endpoint,
+
+        "ePCR monomicrobial -> expert-inferred polymicrobial" =
+          "ePCR monomicrobial → ≥2 expert-adjudicated 16S pathogens",
+
+        "PolyM_WR -> expert-inferred non-polymicrobial" =
+          "PolyM_WR → expert-inferred non-polymicrobial",
+
+        "PolyM_NR -> expert-inferred non-polymicrobial" =
+          "PolyM_NR → expert-inferred non-polymicrobial",
+
+        "All ePCR polymicrobial -> expert-inferred non-polymicrobial" =
+          paste0(
+            "All ePCR-polymicrobial specimens → ",
+            "expert-inferred non-polymicrobial"
+          ),
+
+        "ePCR-negative -> >=1 expert-adjudicated pathogen" =
+          "ePCR-negative → ≥1 expert-adjudicated 16S pathogen"
+      ),
+
+    Result =
+      Result,
+
+    `Exact McNemar p` =
+      ""
+  )
+
+
+table_s3c_mcnemar <- dplyr::bind_rows(
+
+  format_mcnemar_row(
+
+    mcnemar_reference_available,
+
+    paste0(
+      "Primary analysis: reference-available groups ",
+      "(ePCR monomicrobial vs PolyM_WR)"
+    )
+  ),
+
+  format_mcnemar_row(
+
+    mcnemar_all_poly,
+
+    paste0(
+      "Sensitivity analysis: including PolyM_NR ",
+      "as routine polymicrobial"
+    )
+  )
+)
+
+
+TableS3C_source <- dplyr::bind_rows(
+  table_s3c_transitions,
+  table_s3c_mcnemar
+)
+
+
+TableS3C_source
+
+TableS3C_notes <- tibble::tibble(
+  Item = c(
+    "Title",
+    "Definitions"
+  ),
+  Text = c(
+    paste0(
+      "Table S3C. Change in inferred infection complexity after expert ",
+      "adjudication of 16S detections"
+    ),
+
+    paste0(
+      "Expert-derived infection complexity was classified as polymicrobial ",
+      "when ≥2 taxa were adjudicated as pathogens. A specimen was classified ",
+      "as non-polymicrobial only when no more than one pathogen was possible ",
+      "even if all unresolved Q1 evaluations were assigned to pathogen. ",
+      "Specimens in which unresolved Q1 evaluations could change the ",
+      "classification were considered indeterminate and excluded from transition ",
+      "denominators. Specimens without Q1 evaluation were not classified. ",
+      "For the ePCR-negative endpoint, the denominator contains specimens with ",
+      "≥1 resolved Q1 assessment. The primary exact McNemar analysis includes ",
+      "ePCR-positive monomicrobial and PolyM_WR specimens; PolyM_NR was included ",
+      "only in sensitivity analysis. Exact Clopper–Pearson 95% confidence ",
+      "intervals are shown for descriptive proportions."
+    )
+  )
+)
+
+writexl::write_xlsx(
+  list(
+    `Table S3C` = TableS3C_source,
+    `Caption and notes` = TableS3C_notes
+  ),
+  file.path(
+    dir_cmi_supp,
+    "TableS3C_inferred_infection_complexity.xlsx"
+  )
+)
+
+# 12. Publication-formatted Table S3C
+TableS3C_complexity <- TableS3C_source %>%
+
+  gt::gt(
+    groupname_col =
+      "Section"
+  ) %>%
+
+  gt::tab_header(
+    title =
+      gt::md(
+        paste0(
+          "**Table S3C. Change in inferred infection complexity ",
+          "after expert adjudication of 16S detections**"
+        )
+      )
+  ) %>%
+
+  gt::cols_label(
+    Outcome =
+      "Comparison",
+
+    Result =
+      "Result",
+
+    `Exact McNemar p` =
+      "Exact McNemar p"
+  ) %>%
+
+  gt::cols_width(
+    Outcome ~
+      gt::px(390),
+
+    Result ~
+      gt::px(450),
+
+    `Exact McNemar p` ~
+      gt::px(110)
+  ) %>%
+
+  gt::cols_align(
+    align =
+      "left",
+
+    columns =
+      c(
+        Outcome,
+        Result
+      )
+  ) %>%
+
+  gt::cols_align(
+    align =
+      "center",
+
+    columns =
+      `Exact McNemar p`
+  ) %>%
+
+  gt::tab_style(
+    style =
+      gt::cell_text(
+        weight =
+          "bold"
+      ),
+
+    locations =
+      gt::cells_row_groups()
+  ) %>%
+
+  gt::tab_source_note(
+    gt::md(
+      paste0(
+        "**Definitions:** Expert-derived infection complexity was classified ",
+        "as polymicrobial when ≥2 taxa were adjudicated as pathogens. ",
+        "A specimen was classified as non-polymicrobial only when no more ",
+        "than one pathogen was possible even if all unresolved Q1 evaluations ",
+        "were assigned to pathogen. Specimens in which unresolved Q1 ",
+        "evaluations could change the classification were considered ",
+        "indeterminate and excluded from transition denominators. ",
+        "Specimens without Q1 evaluation were not classified. ",
+        "For the ePCR-negative endpoint, the denominator contains specimens ",
+        "with ≥1 resolved Q1 assessment. The primary exact McNemar analysis ",
+        "includes ePCR-positive monomicrobial and PolyM_WR specimens; ",
+        "PolyM_NR was included only in sensitivity analysis. ",
+        "Exact Clopper–Pearson 95% CIs are shown for descriptive proportions."
+      )
+    )
+  ) %>%
+
+  gt::tab_options(
+    table.font.size =
+      gt::pct(85),
+
+    data_row.padding =
+      gt::px(4),
+
+    heading.align =
+      "left",
+
+    source_notes.font.size =
+      gt::px(9)
+  )
+
+
+TableS3C_complexity
+
+# 13. Export source data and publication table
+writexl::write_xlsx(
+
+  list(
+
+    Publication_table =
+      TableS3C_source,
+
+    Per_specimen_audit =
+      infection_complexity_per_specimen,
+
+    Group_summary =
+      complexity_group_summary,
+
+    Transition_results =
+      complexity_key_results,
+
+    Unresolved_Q1_summary =
+      complexity_unresolved_summary,
+
+    Primary_McNemar =
+      as.data.frame(
+        mcnemar_reference_available$table
+      ),
+
+    Sensitivity_McNemar =
+      as.data.frame(
+        mcnemar_all_poly$table
+      )
+  ),
+
+  file.path(
+    dir_cmi_source,
+    "TableS3C_inferred_infection_complexity.xlsx"
+  )
+)
+
+
+gt::gtsave(
+  TableS3C_complexity,
+  filename = "TableS3C_inferred_infection_complexity.html",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  TableS3C_complexity,
+  filename = "TableS3C_inferred_infection_complexity.pdf",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  TableS3C_complexity,
+  filename = "TableS3C_inferred_infection_complexity.png",
+  path = dir_cmi_review,
+  zoom = 3,
+  expand = 5
+)
+
+
+# 14. Final values printed for manuscript
+
+cat(
+  "\n--- Table S3C key results ---\n"
+)
+
+print(
+  complexity_key_results,
+  n = Inf,
+  width = Inf
+)
+
+
+cat(
+  "\n--- Primary exact McNemar ---\n"
+)
+
+print(
+  mcnemar_reference_available$table
+)
+
+cat(
+  "\nN = ",
+  mcnemar_reference_available$n,
+  "\nmono -> poly = ",
+  mcnemar_reference_available$b,
+  "\npoly -> non-poly = ",
+  mcnemar_reference_available$c,
+  "\nExact p = ",
+  mcnemar_reference_available$p_exact,
+  "\n",
+  sep = ""
+)
+
+
+cat(
+  "\n--- Sensitivity exact McNemar including PolyM_NR ---\n"
+)
+
+print(
+  mcnemar_all_poly$table
+)
+
+cat(
+  "\nN = ",
+  mcnemar_all_poly$n,
+  "\nmono -> poly = ",
+  mcnemar_all_poly$b,
+  "\npoly -> non-poly = ",
+  mcnemar_all_poly$c,
+  "\nExact p = ",
+  mcnemar_all_poly$p_exact,
+  "\n",
+  sep = ""
+)
+
+
+q1_taxon_summary <- expert_q1 %>%
+
+  dplyr::mutate(
+    Verdict = tidyr::replace_na(
+      Verdict,
+      "Unresolved"
+    ),
+
+    Verdict = factor(
+      Verdict,
+      levels = c(
+        "Pathogen",
+        "Contaminant",
+        "Unresolved"
+      )
+    )
+  ) %>%
+
+  dplyr::count(
+    Verdict,
+    name = "n",
+    .drop = FALSE
+  ) %>%
+
+  dplyr::mutate(
+    pct = 100 * n / sum(n)
+  )
+
+# E. Sanity checks
+stopifnot(
+  sum(q1_taxon_summary$n) ==
+    sum(agreement_df$Question == "Q1"),
+
+  all(
+    abs(
+      response_summary %>%
+        dplyr::group_by(
+          Question,
+          Reviewer
+        ) %>%
+        dplyr::summarise(
+          total = sum(Percent),
+          .groups = "drop"
+        ) %>%
+        dplyr::pull(total) -
+        1
+    ) < 1e-10
+  )
+)
+
+
+# Print source summaries
+response_summary
+agreement_summary
+discrepancy_summary
+q1_taxon_summary
+
+```
+
+## 3.5 Figure 2 — publication display setup
+
+```{r figure2-display-setup}
+required_fig2_objects <- list(
+  response_summary = c("Question", "Reviewer", "Response_code", "n", "Percent"),
+  agreement_summary = c("Question", "Agreement", "n", "Percent"),
+  discrepancy_summary = c("Question", "Discrepancy", "n", "Percent"),
+  q1_taxon_summary = c("Verdict", "n", "pct")
+)
+
+for (nm in names(required_fig2_objects)) {
+  if (!exists(nm, inherits = TRUE)) {
+    stop("Figure 2 is missing upstream object: ", nm)
+  }
+
+  absent <- setdiff(
+    required_fig2_objects[[nm]],
+    names(get(nm, inherits = TRUE))
+  )
+
+  if (length(absent)) {
+    stop(
+      "Figure 2: ", nm, " is missing column(s): ",
+      paste(absent, collapse = ", ")
+    )
+  }
+}
+
+# Final-size artwork. 180 mm is a conservative full-width target.
+FIG2_W_MM  <- 180
+FIG2_H_A   <- 72
+FIG2_H_B   <- 62
+FIG2_H_C   <- 36
+FIG2_H_MAX <- 240
+FIG2_DPI   <- 600
+FIG2_FAMILY <- ""
+
+PT_PANEL <- 8
+PT_AXIS  <- 7
+PT_SMALL <- 6.5
+pt_mm <- function(pt) pt / .pt
+
+# Left gutter reserved for the patchwork panel tag. Panels with category
+# labels on the vertical axis already carry this space; a panel whose
+# vertical axis text is suppressed does not, so the tag would be drawn over
+# its title and the first horizontal-axis label would be clipped at the
+# figure edge. One number, applied wherever axis text is switched off.
+FIG2_TAG_GUTTER_MM <- 9
+
+# Colour-vision-deficiency-friendly palette.
+# Grey has one meaning throughout: unresolved / no data.
+BLUE_D  <- "#08519C"
+BLUE_M  <- "#4292C6"
+BLUE_L  <- "#C6DBEF"
+AMBER   <- "#E69F00"
+RED     <- "#B2182B"
+PURPLE  <- "#54278F"
+GREY_NA <- "#BDBDBD"
+
+on_fill <- function(hex) {
+  rgb <- grDevices::col2rgb(hex)
+  lum <- colSums(rgb * c(0.299, 0.587, 0.114))
+  ifelse(lum < 140, "white", "#1A1A1A")
+}
+
+# Codes mean different things in Q1–Q4, so each question gets its own
+# explicit legend rather than one generic "response code" legend.
+FIG2_SCHEME <- list(
+  Q1 = list(
+    title = "Q1. Pathogen classification",
+    labels = c(
+      "1" = "Known pathogen",
+      "2" = "Likely pathogen",
+      "3" = "Likely contaminant",
+      "Unresolved" = "Unknown / no data"
+    ),
+    cols = c(
+      "1" = BLUE_D,
+      "2" = BLUE_M,
+      "3" = AMBER,
+      "Unresolved" = GREY_NA
+    )
+  ),
+  Q2 = list(
+    title = "Q2. Change in antimicrobial therapy",
+    labels = c(
+      "1" = "Broader coverage",
+      "2" = "Narrower coverage",
+      "3" = "No change",
+      "Unresolved" = "Unresolved"
+    ),
+    cols = c(
+      "1" = BLUE_D,
+      "2" = BLUE_M,
+      "3" = BLUE_L,
+      "Unresolved" = GREY_NA
+    )
+  ),
+  Q3 = list(
+    title = "Q3. Covered by administered therapy",
+    labels = c(
+      "1" = "Covered",
+      "2" = "Not covered",
+      "Unresolved" = "Unresolved"
+    ),
+    cols = c(
+      "1" = BLUE_D,
+      "2" = BLUE_L,
+      "Unresolved" = GREY_NA
+    )
+  )
+  # ,
+  # Q4 = list(
+  #   title = "Q4. Outcome within 6 months",
+  #   labels = c(
+  #     "1" = "Recurrence",
+  #     "2" = "No recurrence",
+  #     "4" = "Death without recurrence",
+  #     "Unresolved" = "Unresolved"
+  #   ),
+  #   cols = c(
+  #     "1" = BLUE_D,
+  #     "2" = BLUE_L,
+  #     "4" = PURPLE,
+  #     "Unresolved" = GREY_NA
+  #   )
+  # )
+)
+
+# Stop rather than silently mislabel an unexpected response code.
+local({
+  seen <- response_summary %>%
+  dplyr::filter(
+    Question %in% c("Q1", "Q2", "Q3"),
+    n > 0
+  ) %>%
+    dplyr::distinct(Question, Response_code) %>%
+    dplyr::mutate(
+      Question = as.character(Question),
+      Response_code = as.character(Response_code)
+    )
+
+  bad <- seen %>%
+    dplyr::filter(
+      !purrr::map2_lgl(
+        Question,
+        Response_code,
+        ~ .y %in% names(FIG2_SCHEME[[.x]]$labels)
+      )
+    )
+
+  if (nrow(bad)) {
+    stop(
+      "Figure 2A: undeclared response code(s): ",
+      paste(sprintf("%s = %s", bad$Question, bad$Response_code), collapse = ", ")
+    )
+  }
+})
+
+theme_fig2 <- function() {
+  ggplot2::theme_classic(
+    base_size = PT_AXIS,
+    base_family = FIG2_FAMILY
+  ) +
+    ggplot2::theme(
+      plot.title = ggplot2::element_text(
+        face = "bold", size = PT_PANEL,
+        margin = ggplot2::margin(b = 2)
+      ),
+      axis.title = ggplot2::element_text(size = PT_AXIS),
+      axis.text = ggplot2::element_text(size = PT_AXIS, colour = "#1A1A1A"),
+      axis.line = ggplot2::element_line(linewidth = 0.3, colour = "#1A1A1A"),
+      axis.ticks = ggplot2::element_line(linewidth = 0.3, colour = "#1A1A1A"),
+      legend.title = ggplot2::element_blank(),
+      legend.text = ggplot2::element_text(size = PT_SMALL),
+      legend.key.size = grid::unit(2.6, "mm"),
+      legend.margin = ggplot2::margin(0, 0, 0, 0),
+      legend.box.spacing = grid::unit(1.5, "mm"),
+      plot.margin = ggplot2::margin(4, 2, 1, 2),
+      plot.tag = ggplot2::element_text(face = "bold", size = PT_PANEL + 1)
+    )
+}
+
+stacked_panel <- function(
+  dat,
+  fill_col,
+  labels,
+  cols,
+  title,
+  ylab,
+  x_col = "Question",
+  label_min = 0.10,
+  legend_rows = 2,
+  horizontal = FALSE,
+  legend_cols = NULL
+) {
+  stopifnot(identical(names(labels), names(cols)))
+
+  keep <- names(labels)
+
+  dat <- dat %>%
+    dplyr::mutate(
+      .code = as.character(.data[[fill_col]])
+    ) %>%
+    dplyr::filter(.code %in% keep) %>%
+    dplyr::mutate(
+      .fill = factor(labels[.code], levels = unname(labels)),
+      .txt = on_fill(unname(cols[.code])),
+      .lab = dplyr::if_else(
+        Percent >= label_min,
+        sprintf("%.1f%%", 100 * Percent),
+        ""
+      )
+    )
+
+  pal <- stats::setNames(unname(cols), unname(labels))
+
+  p <- ggplot2::ggplot(
+    dat,
+    ggplot2::aes(
+      x = .data[[x_col]],
+      y = Percent,
+      fill = .fill
+    )
+  ) +
+    ggplot2::geom_col(
+      width = 0.68,
+      colour = "white",
+      linewidth = 0.25
+    ) +
+    ggplot2::geom_text(
+  ggplot2::aes(
+    label = .lab,
+    colour = .txt,
+    group = .fill
+  ),
+  position = ggplot2::position_stack(vjust = 0.5),
+  size = pt_mm(PT_SMALL),
+  show.legend = FALSE
+) +
+    ggplot2::scale_colour_identity() +
+    ggplot2::scale_fill_manual(
+      values = pal,
+      breaks = unname(labels),
+      drop = FALSE
+    ) +
+    ggplot2::scale_y_continuous(
+      labels = scales::percent_format(accuracy = 1),
+      limits = c(0, 1),
+      breaks = seq(0, 1, 0.25),
+      expand = ggplot2::expansion(mult = c(0, 0.02))
+    ) +
+    ggplot2::labs(
+      title = title,
+      x = NULL,
+      y = ylab
+    ) +
+    theme_fig2() +
+    ggplot2::theme(legend.position = "bottom") +
+    ggplot2::guides(
+      fill = ggplot2::guide_legend(nrow = legend_rows, byrow = TRUE)
+    )
+
+  if (horizontal) {
+    p <- p + ggplot2::coord_flip()
+  }
+
+  if (!is.null(legend_cols)) {
+    p <- p +
+      ggplot2::guides(
+        fill = ggplot2::guide_legend(ncol = legend_cols, byrow = TRUE)
+      )
+  }
+
+  p
+}
+```
+
+## 3.5 Figure 2A — Individual reviewer assessments
+
+```{r figure2a-reviewer-assessments}
+reviewer_panel <- function(q, show_axis_title = FALSE) {
+  sch <- FIG2_SCHEME[[q]]
+
+  stacked_panel(
+    dat = response_summary %>% dplyr::filter(Question == q),
+    fill_col = "Response_code",
+    labels = sch$labels,
+    cols = sch$cols,
+    title = sch$title,
+    ylab = if (show_axis_title) "Evaluations (%)" else NULL,
+    x_col = "Reviewer",
+    label_min = 0.10,
+    horizontal = TRUE,
+    legend_cols = 2
+  ) +
+    ggplot2::scale_x_discrete(
+      limits = rev(c("Rev1", "Rev2", "Rev3"))
+    ) +
+    ggplot2::theme(axis.title.y = ggplot2::element_blank())
+}
+
+fig2a_panels <- list(
+  Q1 = reviewer_panel("Q1", FALSE),
+  Q2 = reviewer_panel("Q2", FALSE),
+  Q3 = reviewer_panel("Q3", TRUE)
+  #Q4 = reviewer_panel("Q4", TRUE)
+)
+
+p_reviewers <-
+  (fig2a_panels$Q1 | fig2a_panels$Q2) /
+  (fig2a_panels$Q3)
+
+p_reviewers
+```
+
+## 3.6 Figure 2B — Inter-reviewer agreement and severity of disagreement
+
+```{r figure2b-agreement-discrepancy}
+AGREEMENT_LABELS <- c(
+  "Full agreement (3/3)" = "Full agreement (3/3)",
+  "Majority agreement (2/3)" = "Majority (2/3)",
+  "No majority" = "No majority",
+  "Insufficient information (1/3 informative)" = "1 of 3 informative",
+  "Unresolved (0/3 informative)" = "0 of 3 informative"
+)
+
+AGREEMENT_COLS <- c(
+  "Full agreement (3/3)" = BLUE_D,
+  "Majority agreement (2/3)" = BLUE_M,
+  "No majority" = AMBER,
+  "Insufficient information (1/3 informative)" = "#D9D9D9",
+  "Unresolved (0/3 informative)" = GREY_NA
+)
+
+DISCREPANCY_LABELS <- c(
+  "No discrepancy" = "None",
+  "Minor discrepancy" = "Minor",
+  "Major discrepancy" = "Major"
+)
+
+DISCREPANCY_COLS <- c(
+  "No discrepancy" = BLUE_L,
+  "Minor discrepancy" = AMBER,
+  "Major discrepancy" = RED
+)
+
+local({
+  miss_agreement <- agreement_summary %>%
+  dplyr::filter(
+    Question %in% c("Q1", "Q2", "Q3"),
+    n > 0
+  ) %>%
+  dplyr::pull(Agreement) %>%
+  unique() %>%
+  as.character() %>%
+  setdiff(names(AGREEMENT_LABELS))
+
+  miss_discrepancy <- discrepancy_summary %>%
+  dplyr::filter(
+    Question %in% c("Q1", "Q2", "Q3"),
+    n > 0
+  ) %>%
+  dplyr::pull(Discrepancy) %>%
+  unique() %>%
+  as.character() %>%
+  setdiff(names(DISCREPANCY_LABELS))
+
+  miss <- c(miss_agreement, miss_discrepancy)
+
+  if (length(miss)) {
+    stop("Figure 2B: unlabelled level(s): ", paste(miss, collapse = ", "))
+  }
+})
+
+p_agreement <- stacked_panel(
+  dat = agreement_summary %>%
+    dplyr::filter(
+      Question %in% c("Q1", "Q2", "Q3")
+    ),
+  fill_col = "Agreement",
+  labels = AGREEMENT_LABELS,
+  cols = AGREEMENT_COLS,
+  title = "Inter-reviewer agreement",
+  ylab = "Evaluations (%)",
+  label_min = 0.08,
+  legend_rows = 3
+)
+
+p_discrepancy <- stacked_panel(
+  dat = discrepancy_summary %>%
+    dplyr::filter(
+      Question %in% c("Q1", "Q2", "Q3")
+    ),
+  fill_col = "Discrepancy",
+  labels = DISCREPANCY_LABELS,
+  cols = DISCREPANCY_COLS,
+  title = "Clinical severity of disagreement",
+  ylab = "Evaluations with ≥2 informative ratings (%)",
+  label_min = 0.08,
+  legend_rows = 2
+)
+
+p_agreement_discrepancy <- p_agreement | p_discrepancy
+
+p_agreement_discrepancy
+```
+
+## 3.7 Figure 2C — Final Q1 adjudication
+
+```{r figure2c-final-q1}
+
+Q1_VERDICT_COLS <- c(
+  "Pathogen" = BLUE_D,
+  "Contaminant" = AMBER,
+  "Unresolved" = GREY_NA
+)
+
+q1_plot_data <- q1_taxon_summary %>%
+  dplyr::mutate(
+    Verdict = factor(
+      as.character(Verdict),
+      levels = names(Q1_VERDICT_COLS)
+    ),
+    x = "Final Q1 adjudication",
+    Percent = pct / 100,
+    .txt = on_fill(
+      unname(Q1_VERDICT_COLS[as.character(Verdict)])
+    )
+  )
+p_q1_final <- ggplot2::ggplot(
+  q1_plot_data,
+  ggplot2::aes(
+    x = x,
+    y = Percent,
+    fill = Verdict,
+    group = Verdict
+  )
+) +
+  ggplot2::geom_col(
+    width = 0.52,
+    colour = "white",
+    linewidth = 0.3
+  ) +
+  ggplot2::geom_text(
+  ggplot2::aes(
+    label = sprintf("%d (%.1f%%)", n, pct),
+    colour = .txt,
+    group = Verdict
+  ),
+  position = ggplot2::position_stack(vjust = 0.5),
+  size = pt_mm(PT_SMALL),
+  show.legend = FALSE
+) +
+  ggplot2::scale_colour_identity() +
+  ggplot2::scale_fill_manual(
+    values = Q1_VERDICT_COLS,
+    breaks = names(Q1_VERDICT_COLS),
+    drop = FALSE
+  ) +
+  ggplot2::scale_y_continuous(
+    labels = scales::percent_format(accuracy = 1),
+    limits = c(0, 1),
+    breaks = seq(0, 1, 0.25),
+    expand = ggplot2::expansion(mult = c(0, 0.01))
+  ) +
+  ggplot2::coord_flip() +
+  ggplot2::labs(
+    x = NULL,
+    y = "16S-detected taxa (%)",
+    title = "Final Q1 adjudication"
+  ) +
+  theme_fig2() +
+  ggplot2::theme(
+    axis.text.y = ggplot2::element_blank(),
+    axis.ticks.y = ggplot2::element_blank(),
+    legend.position = "bottom",
+    # This panel has no vertical axis text, so the tag gutter is set here
+    # (see FIG2_TAG_GUTTER_MM): without it the tag lands on the title and
+    # the "0%" label is clipped at the left edge of the figure. The unit is
+    # declared because margin() reads bare numbers as points, which would
+    # apply the gutter as 9 pt (3.2 mm) and leave the tag on the title.
+    plot.margin = ggplot2::margin(t = 1.5, r = 0.7, b = 0.4, l = FIG2_TAG_GUTTER_MM, unit = "mm")
+  ) +
+  ggplot2::guides(
+    fill = ggplot2::guide_legend(nrow = 1, byrow = TRUE)
+  )
+
+p_q1_final
+
+
+```
+
+## Assemble publication Figure 2A–C
+
+```{r figure2-final, fig.width=7.09, fig.height=6.7}
+panel_A <- patchwork::wrap_elements(full = p_reviewers)
+panel_B <- patchwork::wrap_elements(full = p_agreement_discrepancy)
+panel_C <- patchwork::wrap_elements(full = p_q1_final)
+
+Figure2_expert_adjudication <-
+  (panel_A / panel_B / panel_C) +
+  patchwork::plot_layout(
+    heights = grid::unit(
+      c(FIG2_H_A, FIG2_H_B, FIG2_H_C),
+      "mm"
+    )
+  ) +
+  patchwork::plot_annotation(
+    tag_levels = "A",
+    theme = ggplot2::theme(
+      plot.tag = ggplot2::element_text(
+        face = "bold",
+        size = PT_PANEL + 1,
+        family = FIG2_FAMILY
+      ),
+      plot.margin = ggplot2::margin(0, 0, 0, 0)
+    )
+  )
+
+Figure2_expert_adjudication
+
+FIG2_H_MM <- grid::convertHeight(
+  sum(patchwork::patchworkGrob(Figure2_expert_adjudication)$heights),
+  "mm",
+  valueOnly = TRUE
+)
+
+if (FIG2_H_MM > FIG2_H_MAX) {
+  stop(
+    sprintf(
+      paste0(
+        "Figure 2 is %.0f mm tall, above the %.0f mm target. ",
+        "Reduce FIG2_H_A / FIG2_H_B / FIG2_H_C."
+      ),
+      FIG2_H_MM,
+      FIG2_H_MAX
+    )
+  )
+}
+
+fig2_out <- function(ext) {
+  file.path(
+    dir_fig,
+    paste0("Figure2_expert_clinical_adjudication.", ext)
+  )
+}
+
+# Vector master
+ggplot2::ggsave(
+  fig2_out("pdf"),
+  Figure2_expert_adjudication,
+  width = FIG2_W_MM,
+  height = FIG2_H_MM,
+  units = "mm",
+  device = grDevices::cairo_pdf
+)
+
+# High-resolution TIFF
+ggplot2::ggsave(
+  fig2_out("tiff"),
+  Figure2_expert_adjudication,
+  width = FIG2_W_MM,
+  height = FIG2_H_MM,
+  units = "mm",
+  dpi = FIG2_DPI,
+  compression = "lzw",
+  bg = "white"
+)
+
+# Review / presentation PNG
+ggplot2::ggsave(
+  fig2_out("png"),
+  Figure2_expert_adjudication,
+  width = FIG2_W_MM,
+  height = FIG2_H_MM,
+  units = "mm",
+  dpi = FIG2_DPI,
+  bg = "white"
+)
+
+# Source data exactly matching published panels
+writexl::write_xlsx(
+  list(
+    Fig2A_reviewer_responses = response_summary,
+    Fig2B_agreement = agreement_summary,
+    Fig2B_discrepancy = discrepancy_summary,
+    Fig2C_Q1_adjudication = q1_taxon_summary,
+    Inter_reviewer_reliability = irr_by_question
+  ),
+  file.path(dir_tab, "Figure2_source_data.xlsx")
+)
+```
+
+**Figure 2 caption.** *Clinical interpretation and reproducibility of expert
+adjudication of taxa detected by 16S rRNA gene amplicon sequencing.* **(A)**
+Distribution of responses from each of the three infectious-disease reviewers
+(Rev1–Rev3) to the four standardized questions addressing pathogen
+classification (Q1), potential modification of antimicrobial therapy (Q2),
+coverage by administered therapy (Q3), and outcome within 6 months (Q4).
+Response scales are question-specific and are defined in the corresponding
+legends; code 9 and missing responses are shown as unresolved. **(B)**
+Inter-reviewer agreement (left) and clinical severity of disagreement (right)
+for Q1–Q3. Agreement was classified as full agreement (3/3), two-of-three
+majority agreement, no exact majority, one informative reviewer, or no
+informative reviewer. Discrepancy severity was evaluated among assessments with
+at least two informative ratings using the predefined question-specific
+clinical rules. **(C)** Final majority adjudication of Q1 at the individual
+taxon-occurrence level. Q1 codes 1 (known pathogen) and 2 (likely pathogen) were
+combined as pathogen, code 3 was classified as contaminant, and evaluations
+without a majority of at least two informative reviewers were retained as
+unresolved.
+
+
+## 3.8 Clinical impact summaries from Q2
+
+clinically correct logic is:
+First evaluate Q3: covered vs not covered.
+Only among taxa with consensus Q3 = 2, evaluate Q4.
+Q4 should therefore not use all resolved Q4 responses as its denominator.
+
+```{r clinical-impact-q2-q4}
+
+
+# Q2: potential modification of antimicrobial therapy
+# Q3: coverage by administered therapy
+# Q4: outcome ONLY IF Q3 = "Not covered"
+#
+# Taxon-level estimates are based on expert consensus.
+# Exact Clopper–Pearson 95% confidence intervals are reported.
+
+# 1. Response labels
+label_maps <- list(
+
+  Q2 = c(
+    "1" = "Broader coverage needed",
+    "2" = "Narrower coverage possible",
+    "3" = "No treatment change"
+  ),
+
+  Q3 = c(
+    "1" = "Covered by administered therapy",
+    "2" = "Not covered by administered therapy"
+  ),
+
+  Q4 = c(
+    "1" = "Recurrence within 6 months",
+    "2" = "No recurrence within 6 months",
+    "4" = "Died within 6 months without recurrence"
+  )
+)
+
+
+# 2. Descriptive consensus distributions for Q2 and Q3
+#
+# Denominator = all taxon evaluations, including unresolved
+
+summarise_consensus <- function(q) {
+
+  agreement_df %>%
+    dplyr::filter(
+      Question == q
+    ) %>%
+
+    dplyr::mutate(
+      Label = dplyr::case_when(
+
+        is.na(Consensus) ~
+          "Unresolved / no data",
+
+        TRUE ~
+          unname(
+            label_maps[[q]][
+              as.character(Consensus)
+            ]
+          )
+      )
+    ) %>%
+
+    dplyr::count(
+      Label,
+      name = "n"
+    ) %>%
+
+    dplyr::mutate(
+      N = sum(n),
+      pct_of_all = 100 * n / N
+    ) %>%
+
+    dplyr::arrange(
+      dplyr::desc(n)
+    )
+}
+
+
+q2_summary <- summarise_consensus("Q2")
+q3_summary <- summarise_consensus("Q3")
+
+# Resolved analysis populations for Q2 and Q3 only
+
+q2_res <- agreement_df %>%
+  dplyr::filter(
+    Question == "Q2",
+    !is.na(Consensus)
+  )
+
+q3_res <- agreement_df %>%
+  dplyr::filter(
+    Question == "Q3",
+    !is.na(Consensus)
+  )
+
+# Q4 — objective clinical follow-up
+
+# Q4 is NOT derived by expert consensus.
+#
+# The three original reviewer responses are retained only as an
+# audit to identify cases where follow-up information may exist.
+#
+# Objective outcome must be verified from the available
+# clinical record/database.
+#
+# Only taxa with Q3 consensus = "2" (not covered) are included
+# in the primary follow-up cohort.
+
+
+# 1. Taxa adjudicated as not covered by therapy
+
+q3_not_covered <- agreement_df %>%
+
+  dplyr::filter(
+    Question == "Q3",
+    Consensus == "2"
+  ) %>%
+
+  dplyr::select(
+    EvalID,
+    SampleID,
+    sample_label,
+    Taxon,
+    specimen,
+    Q3_consensus = Consensus
+  )
+
+
+# 2. Raw Q4 reviewer responses — QC only, NOT consensus
+
+q4_raw <- agreement_df %>%
+
+  dplyr::filter(
+    Question == "Q4"
+  ) %>%
+
+  dplyr::select(
+    EvalID,
+    SampleID,
+    sample_label,
+    Taxon,
+    Q4_Rev1 = Rev1,
+    Q4_Rev2 = Rev2,
+    Q4_Rev3 = Rev3
+  )
+
+
+# Q4 — OBJECTIVE CLINICAL-RECORD VERIFICATION
+# Only among Q3 consensus = not covered
+
+q4_review_file <- file.path(
+  dir_expert,
+  "Q4_clinical_record_verification.xlsx"
+)
+
+
+# 1. Build reproducible list of findings requiring follow-up
+q4_review_base <- q3_not_covered %>%
+
+  dplyr::left_join(
+    q4_raw,
+    by = c(
+      "EvalID",
+      "SampleID",
+      "sample_label",
+      "Taxon"
+    )
+  )
+
+# 2. Create review file once; afterwards read completed fields
+if (!file.exists(q4_review_file)) {
+
+  q4_verification <- q4_review_base %>%
+
+    dplyr::mutate(
+
+      followup_available =
+        NA_character_,
+
+      verified_outcome =
+        NA_character_,
+
+      outcome_source =
+        NA_character_,
+
+      verification_notes =
+        NA_character_
+    )
+
+
+  writexl::write_xlsx(
+    q4_verification,
+    q4_review_file
+  )
+
+  message(
+    "Created Q4 clinical-record verification file: ",
+    q4_review_file,
+    "\nComplete the four verification columns from the clinical record, ",
+    "then re-knit the analysis."
+  )
+
+} else {
+
+  q4_manual <- readxl::read_excel(
+    q4_review_file
+  )
+
+
+  required_q4_columns <- c(
+    "EvalID",
+    "followup_available",
+    "verified_outcome",
+    "outcome_source",
+    "verification_notes"
+  )
+
+
+  stopifnot(
+    all(
+      required_q4_columns %in%
+        names(q4_manual)
+    )
+  )
+
+
+  q4_duplicate_review <- q4_manual %>%
+
+    dplyr::count(
+      EvalID,
+      name = "n"
+    ) %>%
+
+    dplyr::filter(
+      n > 1
+    )
+
+
+  if (nrow(q4_duplicate_review) > 0) {
+
+    print(q4_duplicate_review)
+
+    stop(
+      "Duplicate EvalID rows found in Q4 clinical-record verification file."
+    )
+  }
+
+  q4_verification <- q4_review_base %>%
+
+    dplyr::left_join(
+
+      q4_manual %>%
+        dplyr::select(
+          dplyr::all_of(
+            required_q4_columns
+          )
+        ),
+
+      by = "EvalID"
+    )
+}
+
+
+# Current code: it builds q4_review_base from Q3-not-covered findings plus raw Q4 reviewer responses;
+# if the verification workbook does not exist, it creates q4_verification with the four manual clinical-review columns;
+# otherwise it reads the completed workbook, checks required columns and duplicate EvalIDs, and reconstructs q4_verification.    Pasted text
+
+
+# discrepancies in objective follow-up information should trigger record verification rather than expert-majority voting.
+
+# 7. Sample-level Q2 treatment impact and direction
+#
+# A specimen is considered to have potential treatment impact
+# if >=1 resolved taxon-level Q2 consensus indicates broader
+# or narrower antimicrobial coverage.
+
+# Q2 codes:
+# 1 = broader antimicrobial coverage
+# 2 = narrower antimicrobial coverage
+# 3 = no treatment modification
+#
+# One specimen may contain several evaluated taxa.
+# The specimen-level summary therefore records whether ANY
+# resolved taxon indicates broader or narrower therapy.
+
+# 1. Rebuild specimen-level Q2 object cleanly
+sample_impact <- agreement_df %>%
+
+  dplyr::filter(
+    Question == "Q2"
+  ) %>%
+
+  dplyr::group_by(
+    SampleID,
+    sample_label
+  ) %>%
+
+  dplyr::summarise(
+
+    n_taxa = dplyr::n(),
+
+    n_resolved =
+      sum(!is.na(Consensus)),
+
+    n_unresolved =
+      sum(is.na(Consensus)),
+
+    any_broader =
+      dplyr::case_when(
+        n_resolved == 0 ~ NA,
+        TRUE ~ any(Consensus == "1", na.rm = TRUE)
+      ),
+
+    any_narrower =
+      dplyr::case_when(
+        n_resolved == 0 ~ NA,
+        TRUE ~ any(Consensus == "2", na.rm = TRUE)
+      ),
+
+    any_no_change =
+      dplyr::case_when(
+        n_resolved == 0 ~ NA,
+        TRUE ~ any(Consensus == "3", na.rm = TRUE)
+      ),
+
+    .groups = "drop"
+  ) %>%
+
+  dplyr::mutate(
+
+    any_change =
+      dplyr::case_when(
+        is.na(any_broader) &
+          is.na(any_narrower) ~ NA,
+        TRUE ~ any_broader | any_narrower
+      ),
+
+    treatment_impact =
+      dplyr::case_when(
+        is.na(any_change) ~
+          "Unresolved",
+
+        any_broader &
+          !any_narrower ~
+          "Broader therapy",
+
+        !any_broader &
+          any_narrower ~
+          "Narrower therapy",
+
+        any_broader &
+          any_narrower ~
+          "Both broader and narrower indications",
+
+        !any_broader &
+          !any_narrower ~
+          "No treatment modification",
+
+        TRUE ~
+          "Unresolved"
+      )
+  )
+## This gives us exactly the categories Claire was asking about:
+# - broader therapy
+# - narrower therapy
+# - both directions
+# - no modification
+# - unresolved
+# The “both” category is important because one specimen can contain several taxa; one taxon could suggest broadening while another could support narrowing. We should not force that specimen into one direction.
+
+
+# Q2 — patient-level treatment impact
+# Recover patient identifier from the available upstream object
+
+# 2. Build patient crosswalk
+patient_sample_key <- function(x) {
+
+  x %>%
+    as.character() %>%
+    stringr::str_trim() %>%
+    stringr::str_remove("^\\+") %>%
+    stringr::str_to_lower()
+}
+
+
+patient_crosswalk <- molis_inventory %>%
+
+  dplyr::transmute(
+
+    sample_label_key =
+      patient_sample_key(sample_label),
+
+    Patient =
+      stringr::str_trim(
+        as.character(Patient)
+      )
+  ) %>%
+
+  dplyr::filter(
+    !is.na(sample_label_key),
+    sample_label_key != ""
+  ) %>%
+
+  dplyr::distinct(
+    sample_label_key,
+    Patient
+  )
+
+# Manually verified patient mapping for specimen missing from MOLIS inventory
+if (!exists("VALPOLY_ID")) source(Sys.getenv("VALPOLY_LOCAL_IDS", "~/Documents/Projects/Valpoly/valpoly_local_identifiers.R"), local = knitr::knit_global())  # not in git, see README
+manual_patient_crosswalk <- tibble::tibble(
+  sample_label_key = patient_sample_key(VALPOLY_ID$specimen_a),
+  Patient = VALPOLY_ID$patient_a,
+  Sex = "Male",
+  mapping_source = "Manual clinical-record verification"
+)
+
+readr::write_tsv(
+  manual_patient_crosswalk,
+  file.path(
+    dir_tab,
+    "audit_manual_patient_crosswalk.tsv"
+  )
+)
+
+patient_crosswalk <- patient_crosswalk %>%
+  dplyr::select(
+    sample_label_key,
+    Patient
+  ) %>%
+  dplyr::bind_rows(
+    manual_patient_crosswalk %>%
+      dplyr::select(
+        sample_label_key,
+        Patient
+      )
+  ) %>%
+  dplyr::distinct()
+
+
+# Check that one sample does not map to multiple patients
+
+patient_crosswalk_conflict <- patient_crosswalk %>%
+
+  dplyr::filter(
+    !is.na(Patient),
+    Patient != ""
+  ) %>%
+
+  dplyr::count(
+    sample_label_key,
+    name = "n_patients"
+  ) %>%
+
+  dplyr::filter(
+    n_patients > 1
+  )
+
+
+if (nrow(patient_crosswalk_conflict) > 0) {
+
+  print(
+    patient_crosswalk_conflict
+  )
+
+  stop(
+    "At least one sample label maps to more than one patient."
+  )
+}
+
+
+# Add the same normalized key to the expert Q2 specimen table
+# 3. Join patient information ONCE
+sample_impact <- sample_impact %>%
+
+  dplyr::mutate(
+    sample_label_key =
+      patient_sample_key(sample_label)
+  ) %>%
+
+  dplyr::left_join(
+    patient_crosswalk,
+    by = "sample_label_key"
+  )
+
+# Audit patient linkage
+patient_mapping_audit <- sample_impact %>%
+
+  dplyr::summarise(
+
+    n_specimens =
+      dplyr::n(),
+
+    n_with_patient =
+      sum(
+        !is.na(Patient) &
+          Patient != ""
+      ),
+
+    n_without_patient =
+      sum(
+        is.na(Patient) |
+          Patient == ""
+      ),
+
+    n_patients =
+      dplyr::n_distinct(
+        Patient[
+          !is.na(Patient) &
+            Patient != ""
+        ]
+      )
+  )
+
+patient_mapping_audit
+
+unmapped_patient_specimens <- sample_impact %>%
+
+  dplyr::filter(
+    is.na(Patient) |
+      Patient == ""
+  ) %>%
+
+  dplyr::select(
+    SampleID,
+    sample_label,
+    sample_label_key,
+    n_taxa,
+    n_resolved,
+    n_unresolved,
+    treatment_impact
+  )
+
+unmapped_patient_specimens
+
+sample_impact_summary <- sample_impact %>%
+
+  dplyr::count(
+    treatment_impact,
+    name = "n"
+  ) %>%
+
+  dplyr::mutate(
+    N = sum(n),
+    pct = 100 * n / N
+  )
+
+sample_impact_summary
+
+# this directly answers: In how many specimens would the 16S result potentially have changed therapy? and In which direction?
+# The important new analysis is this specimen-level aggregation because Claire explicitly wanted the clinical impact summarized at the patient/specimen level rather than only as percentages of individual taxa.
+
+# So these two points would then be properly addressed:
+# Patient/specimen-level treatment impact: whether at least one 16S finding could change management.
+# Broadening vs narrowing: explicit direction of that potential change, including the possibility that different taxa within the same specimen point in both directions.
+
+
+patient_mapping_audit <- sample_impact %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n(),
+    n_with_patient =
+      sum(!is.na(Patient) & Patient != ""),
+    n_without_patient =
+      sum(is.na(Patient) | Patient == ""),
+    n_patients =
+      dplyr::n_distinct(
+        Patient[
+          !is.na(Patient) &
+            Patient != ""
+        ]
+      )
+  )
+
+patient_mapping_audit
+
+repeated_patients <- sample_impact %>%
+  dplyr::filter(
+    !is.na(Patient),
+    Patient != ""
+  ) %>%
+  dplyr::count(
+    Patient,
+    name = "n_specimens"
+  ) %>%
+  dplyr::filter(
+    n_specimens > 1
+  ) %>%
+  dplyr::arrange(
+    dplyr::desc(n_specimens)
+  )
+
+repeated_patients
+
+patient_impact <- sample_impact %>%
+
+  dplyr::filter(
+    !is.na(Patient),
+    Patient != ""
+  ) %>%
+
+  dplyr::group_by(
+    Patient
+  ) %>%
+
+  dplyr::summarise(
+
+    n_specimens =
+      dplyr::n(),
+
+    n_resolved_specimens =
+      sum(
+        treatment_impact != "Unresolved"
+      ),
+
+    any_broader =
+      any(
+        any_broader == TRUE,
+        na.rm = TRUE
+      ),
+
+    any_narrower =
+      any(
+        any_narrower == TRUE,
+        na.rm = TRUE
+      ),
+
+    any_change =
+      any(
+        any_change == TRUE,
+        na.rm = TRUE
+      ),
+
+    .groups = "drop"
+  ) %>%
+
+  dplyr::mutate(
+
+    treatment_impact =
+      dplyr::case_when(
+
+        n_resolved_specimens == 0 ~
+          "Unresolved",
+
+        any_broader &
+          !any_narrower ~
+          "Broader therapy",
+
+        !any_broader &
+          any_narrower ~
+          "Narrower therapy",
+
+        any_broader &
+          any_narrower ~
+          "Both broader and narrower indications",
+
+        !any_broader &
+          !any_narrower ~
+          "No treatment modification",
+
+        TRUE ~
+          "Unresolved"
+      )
+  )
+
+patient_impact_summary <- patient_impact %>%
+  dplyr::count(
+    treatment_impact,
+    name = "n"
+  ) %>%
+  dplyr::mutate(
+    N = sum(n),
+    pct = 100 * n / N
+  )
+
+patient_impact_summary
+
+### could 16S change treatment, and in which direction, at taxon/specimen/patient level?
+
+# 8. Q2 — PUBLICATION SUMMARY
+# Taxon-, specimen-, and patient-level treatment impact
+
+
+# 8.1 Safety check for patient-level analysis
+if (
+  nrow(unmapped_patient_specimens) > 0
+) {
+
+  warning(
+    nrow(unmapped_patient_specimens),
+    " Q2-evaluated specimen(s) could not be linked to a patient ",
+    "and will be excluded from patient-level aggregation."
+  )
+}
+
+# 8.2 Exact binomial estimate + 95% CI
+exact_prop <- function(
+  x,
+  n,
+  level,
+  outcome
+) {
+
+  if (n == 0) {
+
+    return(
+      tibble::tibble(
+        Level = level,
+        Outcome = outcome,
+        Numerator = x,
+        Denominator = n,
+        `n/N` = paste0(x, "/", n),
+        `Estimate, %` = NA_real_,
+        `95% CI` = NA_character_
+      )
+    )
+  }
+
+  bt <- stats::binom.test(
+    x = x,
+    n = n,
+    conf.level = 0.95
+  )
+
+  tibble::tibble(
+    Level = level,
+    Outcome = outcome,
+    Numerator = x,
+    Denominator = n,
+    `n/N` = paste0(x, "/", n),
+    `Estimate, %` = 100 * x / n,
+    `95% CI` = sprintf(
+      "%.1f–%.1f",
+      100 * bt$conf.int[1],
+      100 * bt$conf.int[2]
+    )
+  )
+}
+
+# 8.3 Analysis denominators
+# Taxon level:
+# resolved Q2 expert-consensus evaluations only
+n_taxon_q2 <-
+  nrow(q2_res)
+
+
+# Specimen level:
+# specimens with >=1 resolved Q2 assessment
+specimen_q2_evaluable <- sample_impact %>%
+  dplyr::filter(
+    treatment_impact != "Unresolved"
+  )
+
+n_specimen_q2 <-
+  nrow(specimen_q2_evaluable)
+
+# Patient level:
+# patients with >=1 specimen containing a resolved Q2 assessment
+patient_q2_evaluable <- patient_impact %>%
+  dplyr::filter(
+    treatment_impact != "Unresolved"
+  )
+
+n_patient_q2 <-
+  nrow(patient_q2_evaluable)
+
+# 8.4 Publication source table
+q2_clinical_impact_table <- dplyr::bind_rows(
+
+  # TAXON LEVEL
+  exact_prop(
+    x = sum(
+      q2_res$Consensus %in% c("1", "2")
+    ),
+    n = n_taxon_q2,
+    level = "Taxon level",
+    outcome = "Any potential treatment modification"
+  ),
+
+  exact_prop(
+    x = sum(
+      q2_res$Consensus == "1"
+    ),
+    n = n_taxon_q2,
+    level = "Taxon level",
+    outcome = "Broader antimicrobial coverage"
+  ),
+
+  exact_prop(
+    x = sum(
+      q2_res$Consensus == "2"
+    ),
+    n = n_taxon_q2,
+    level = "Taxon level",
+    outcome = "Narrower antimicrobial coverage"
+  ),
+
+  exact_prop(
+    x = sum(
+      q2_res$Consensus == "3"
+    ),
+    n = n_taxon_q2,
+    level = "Taxon level",
+    outcome = "No treatment modification"
+  ),
+
+  # SPECIMEN LEVEL
+  exact_prop(
+    x = sum(
+      specimen_q2_evaluable$treatment_impact !=
+        "No treatment modification"
+    ),
+    n = n_specimen_q2,
+    level = "Specimen level",
+    outcome = "Any potential treatment modification"
+  ),
+
+  exact_prop(
+    x = sum(
+      specimen_q2_evaluable$treatment_impact ==
+        "Broader therapy"
+    ),
+    n = n_specimen_q2,
+    level = "Specimen level",
+    outcome = "Broader antimicrobial coverage only"
+  ),
+
+  exact_prop(
+    x = sum(
+      specimen_q2_evaluable$treatment_impact ==
+        "Narrower therapy"
+    ),
+    n = n_specimen_q2,
+    level = "Specimen level",
+    outcome = "Narrower antimicrobial coverage only"
+  ),
+
+  exact_prop(
+    x = sum(
+      specimen_q2_evaluable$treatment_impact ==
+        "Both broader and narrower indications"
+    ),
+    n = n_specimen_q2,
+    level = "Specimen level",
+    outcome = "Both broader and narrower indications"
+  ),
+
+  exact_prop(
+    x = sum(
+      specimen_q2_evaluable$treatment_impact ==
+        "No treatment modification"
+    ),
+    n = n_specimen_q2,
+    level = "Specimen level",
+    outcome = "No treatment modification"
+  ),
+
+  # PATIENT LEVEL — PRIMARY CLINICAL IMPACT
+  exact_prop(
+    x = sum(
+      patient_q2_evaluable$treatment_impact !=
+        "No treatment modification"
+    ),
+    n = n_patient_q2,
+    level = "Patient level",
+    outcome = "Any potential treatment modification"
+  ),
+
+  exact_prop(
+    x = sum(
+      patient_q2_evaluable$treatment_impact ==
+        "Broader therapy"
+    ),
+    n = n_patient_q2,
+    level = "Patient level",
+    outcome = "Broader antimicrobial coverage only"
+  ),
+
+  exact_prop(
+    x = sum(
+      patient_q2_evaluable$treatment_impact ==
+        "Narrower therapy"
+    ),
+    n = n_patient_q2,
+    level = "Patient level",
+    outcome = "Narrower antimicrobial coverage only"
+  ),
+
+  exact_prop(
+    x = sum(
+      patient_q2_evaluable$treatment_impact ==
+        "Both broader and narrower indications"
+    ),
+    n = n_patient_q2,
+    level = "Patient level",
+    outcome = "Both broader and narrower indications"
+  ),
+
+  exact_prop(
+    x = sum(
+      patient_q2_evaluable$treatment_impact ==
+        "No treatment modification"
+    ),
+    n = n_patient_q2,
+    level = "Patient level",
+    outcome = "No treatment modification"
+  )
+) %>%
+
+  dplyr::mutate(
+    `Estimate, %` =
+      round(
+        `Estimate, %`,
+        1
+      )
+  )
+
+
+q2_clinical_impact_table
+
+# 9. Sanity checks
+stopifnot(
+
+  # Taxon-level Q2 categories partition all resolved evaluations
+  sum(
+    q2_res$Consensus %in% c("1", "2", "3")
+  ) ==
+    nrow(q2_res),
+
+  # Every evaluable specimen belongs to exactly one impact category
+  all(
+    specimen_q2_evaluable$treatment_impact %in%
+      c(
+        "Broader therapy",
+        "Narrower therapy",
+        "Both broader and narrower indications",
+        "No treatment modification"
+      )
+  ),
+
+  # Every evaluable patient belongs to exactly one impact category
+  all(
+    patient_q2_evaluable$treatment_impact %in%
+      c(
+        "Broader therapy",
+        "Narrower therapy",
+        "Both broader and narrower indications",
+        "No treatment modification"
+      )
+  )
+)
+
+# 10. TABLE S2 — PUBLICATION DISPLAY
+TableS_Q2_treatment_impact <- q2_clinical_impact_table %>%
+
+  dplyr::select(
+    Level,
+    Outcome,
+    `n/N`,
+    `Estimate, %`,
+    `95% CI`
+  ) %>%
+
+  gt::gt(
+    groupname_col = "Level"
+  ) %>%
+
+  gt::tab_header(
+    title =
+      gt::md(
+        "**Table S2. Potential impact of 16S results on antimicrobial treatment**"
+      ),
+    subtitle =
+      gt::md(
+        "Expert-adjudicated Q2 results at taxon, specimen and patient levels"
+      )
+  ) %>%
+
+  gt::cols_label(
+    Outcome = "Potential treatment impact",
+    `n/N` = "n/N",
+    `Estimate, %` = "Estimate, %",
+    `95% CI` = "95% CI"
+  ) %>%
+
+  gt::fmt_number(
+    columns = `Estimate, %`,
+    decimals = 1
+  ) %>%
+
+  gt::cols_width(
+    Outcome ~ gt::px(290),
+    `n/N` ~ gt::px(65),
+    `Estimate, %` ~ gt::px(80),
+    `95% CI` ~ gt::px(90)
+  ) %>%
+
+  gt::cols_align(
+    align = "left",
+    columns = Outcome
+  ) %>%
+
+  gt::cols_align(
+    align = "center",
+    columns = c(
+      `n/N`,
+      `Estimate, %`,
+      `95% CI`
+    )
+  ) %>%
+
+  gt::tab_style(
+    style =
+      gt::cell_text(
+        weight = "bold"
+      ),
+    locations =
+      gt::cells_row_groups()
+  ) %>%
+
+  gt::tab_style(
+    style =
+      gt::cell_text(
+        weight = "bold"
+      ),
+    locations =
+      gt::cells_column_labels()
+  ) %>%
+
+  gt::tab_source_note(
+    source_note =
+      gt::md(
+        paste0(
+          "**Notes:** Q2 assessed whether identification of a 16S-detected ",
+          "taxon would support broader antimicrobial coverage, narrower ",
+          "coverage, or no treatment modification. Taxon-level estimates ",
+          "include evaluations with resolved Q2 expert consensus. ",
+          "Specimen-level estimates include specimens with at least one ",
+          "resolved Q2 assessment. Patient-level estimates include patients ",
+          "with at least one specimen containing a resolved Q2 assessment. ",
+          "Where different findings within the same specimen or patient ",
+          "supported opposite directions of treatment modification, the result ",
+          "is reported as both broader and narrower indications. ",
+          "Exact Clopper–Pearson 95% confidence intervals are shown."
+        )
+      )
+  ) %>%
+
+  gt::tab_options(
+    table.width =
+      gt::px(590),
+
+    table.font.size =
+      gt::px(11),
+
+    heading.title.font.size =
+      gt::px(13),
+
+    heading.subtitle.font.size =
+      gt::px(10.5),
+
+    column_labels.font.size =
+      gt::px(10.5),
+
+    data_row.padding =
+      gt::px(4),
+
+    row_group.padding =
+      gt::px(5),
+
+    source_notes.font.size =
+      gt::px(9),
+
+    source_notes.padding =
+      gt::px(5)
+  )
+
+
+TableS_Q2_treatment_impact
+
+
+# 11. REVIEW-ONLY FORMATTED TABLE S2
+gt::gtsave(
+  TableS_Q2_treatment_impact,
+  filename = "TableS2_Q2_treatment_impact.html",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  TableS_Q2_treatment_impact,
+  filename = "TableS2_Q2_treatment_impact.pdf",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  TableS_Q2_treatment_impact,
+  filename = "TableS2_Q2_treatment_impact.png",
+  path = dir_cmi_review,
+  zoom = 3,
+  expand = 5
+)
+
+
+# taxon level: 337 resolved Q2 evaluations
+# specimen level: 112 specimens with ≥1 resolved Q2 assessment
+# patient level: 84 patients with ≥1 specimen containing a resolved Q2 assessment
+
+# Publication denominators:
+# Taxon level: 337 resolved Q2 taxon evaluations
+# Specimen level: 112 specimens with >=1 resolved Q2 assessment
+# Patient level: 84 patients with >=1 specimen containing a resolved Q2 assessment
+
+# 12. EXPORT SOURCE DATA
+writexl::write_xlsx(
+  list(
+
+    Publication_table =
+      q2_clinical_impact_table,
+
+    Taxon_level_Q2 =
+      q2_res,
+
+    Specimen_level_Q2 =
+      sample_impact,
+
+    Patient_level_Q2 =
+      patient_impact
+
+  ),
+
+  file.path(
+    dir_cmi_source,
+    "TableS2_Q2_treatment_impact_source.xlsx"
+  )
+)
+
+##### save in journal folder
+# CMI SUBMISSION — TABLE S2
+TableS2_notes <- tibble::tibble(
+
+  Item = c(
+    "Title",
+    "Subtitle",
+    "Notes"
+  ),
+
+  Text = c(
+
+    "Table S2. Potential impact of 16S results on antimicrobial treatment",
+
+    "Expert-adjudicated Q2 results at taxon, specimen and patient levels",
+
+    paste0(
+      "Q2 assessed whether identification of a 16S-detected taxon would ",
+      "support broader antimicrobial coverage, narrower coverage, or no ",
+      "treatment modification. Taxon-level estimates include evaluations ",
+      "with resolved Q2 expert consensus. Specimen-level estimates include ",
+      "specimens with at least one resolved Q2 assessment. Patient-level ",
+      "estimates include patients with at least one specimen containing a ",
+      "resolved Q2 assessment. Where different findings within the same ",
+      "specimen or patient supported opposite directions of treatment ",
+      "modification, the result is reported as both broader and narrower ",
+      "indications. Exact Clopper–Pearson 95% confidence intervals are shown."
+    )
+  )
+)
+
+
+writexl::write_xlsx(
+
+  list(
+
+    `Table S2` =
+      q2_clinical_impact_table,
+
+    `Caption and notes` =
+      TableS2_notes
+  ),
+
+  file.path(
+    dir_cmi_supp,
+    "TableS2_antimicrobial_treatment_impact.xlsx"
+  )
+)
+
+
+# OUTCOME AMONG FINDINGS NOT COVERED BY THERAPY
+q4_review_status <- q4_verification %>%
+
+  dplyr::mutate(
+
+    verification_complete =
+      !is.na(verified_outcome) &
+      verified_outcome != ""
+  )
+
+
+q4_review_audit <- q4_review_status %>%
+
+  dplyr::summarise(
+
+    n_uncovered_findings =
+      dplyr::n(),
+
+    n_verified =
+      sum(verification_complete),
+
+    n_pending =
+      sum(!verification_complete),
+
+    pct_verified =
+      100 * n_verified /
+      n_uncovered_findings
+  )
+
+
+q4_review_audit
+
+q4_verified <- q4_review_status %>%
+  dplyr::filter(
+    verification_complete
+  )
+
+# One objectively verified outcome per patient/specimen episode
+# Outcome categories:
+# - Recurrence / relapse
+# - No recurrence
+# - Death without recurrence
+# - Other infectious event
+# - Follow-up unavailable
+
+q4_outcome_summary <- q4_verified %>%
+  dplyr::mutate(
+    Outcome = dplyr::case_when(
+      verified_outcome == "Recurrence / relapse" ~
+        "Recurrence / relapse",
+
+      verified_outcome == "No recurrence" ~
+        "No recurrence",
+
+      verified_outcome == "Death without recurrence" ~
+        "Death without recurrence",
+
+      verified_outcome == "Other infectious event" ~
+        "Other infectious event",
+
+      verified_outcome == "Follow-up unavailable" ~
+        "Follow-up unavailable",
+
+      TRUE ~
+        NA_character_
+    )
+  ) %>%
+  dplyr::filter(
+    !is.na(Outcome)
+  ) %>%
+  dplyr::count(
+    Outcome,
+    name = "n"
+  ) %>%
+  dplyr::mutate(
+    N = sum(n),
+    Percent = 100 * n / N
+  )
+
+
+TableS_uncovered_outcome <- q4_outcome_summary %>%
+
+  gt::gt() %>%
+
+  gt::tab_header(
+    title =
+      gt::md(
+        "**Table Sx. Clinical outcome among 16S findings not covered by administered therapy**"
+      )
+  ) %>%
+
+  gt::cols_label(
+    Outcome = "Verified clinical outcome",
+    n = "n",
+    N = "N",
+    Percent = "Percent, %"
+  ) %>%
+
+  gt::fmt_number(
+    columns = Percent,
+    decimals = 1
+  ) %>%
+
+  gt::tab_source_note(
+    source_note =
+      gt::md(
+        paste0(
+          "**Notes:** The analysis includes findings adjudicated by expert consensus ",
+          "as not covered by administered antimicrobial therapy (Q3 = not covered). ",
+          "Q4 reviewer responses were not combined by majority vote. ",
+          "Clinical outcome was verified independently from the available clinical ",
+          "record. Absence of documented recurrence was not interpreted as no ",
+          "recurrence when follow-up was unavailable."
+        )
+      )
+  )
+
+## for figure one horizontal bar chart showing the five objectively verified outcome categories. No fancy statistics are needed because the experts asked for a clinically interpretable descriptive answer.
+p_uncovered_outcome <- q4_outcome_summary %>%
+
+  dplyr::mutate(
+    Outcome = factor(
+      Outcome,
+      levels = c(
+        "Recurrence / relapse",
+        "Other infectious event",
+        "Death without recurrence",
+        "No recurrence",
+        "Follow-up unavailable"
+      )
+    )
+  ) %>%
+
+  ggplot2::ggplot(
+    ggplot2::aes(
+      x = Outcome,
+      y = Percent
+    )
+  ) +
+
+  ggplot2::geom_col(
+    width = 0.7
+  ) +
+
+  ggplot2::geom_text(
+    ggplot2::aes(
+      label = paste0(n, "/", N, " (", sprintf("%.1f", Percent), "%)")
+    ),
+    hjust = -0.1,
+    size = 3.2
+  ) +
+
+  ggplot2::coord_flip() +
+
+  ggplot2::scale_y_continuous(
+    limits = c(0, max(q4_outcome_summary$Percent) * 1.20),
+    expand = ggplot2::expansion(mult = c(0, 0.02))
+  ) +
+
+  ggplot2::labs(
+    x = NULL,
+    y = "Patients / episodes (%)",
+    title = "Outcome among findings not covered by administered therapy"
+  ) +
+
+  ggplot2::theme_classic()
+
+
+# expert framework defines Q1 code 3 as likely contaminant, i.e. a clinical interpretation of whether the organism was relevant in that clinical context. 
+# Statistical decontamination is different: it asks whether the signal is compatible with laboratory/background contamination.
+# Therefore the publication message should be:
+## Expert contaminant adjudication and computational decontamination measure different concepts and should not be expected to agree one-to-one.
+
+## The best figure/table is therefore a cross-classification, a four-category comparison:
+# - Expert pathogen + computationally retained
+# - Expert pathogen + computationally flagged
+# - Expert contaminant + computationally retained
+# - Expert contaminant + computationally flagged
+
+names(sample_impact)
+
+
+# Check the unmapped specimen in all available metadata sources
+if (!exists("VALPOLY_ID")) source(Sys.getenv("VALPOLY_LOCAL_IDS", "~/Documents/Projects/Valpoly/valpoly_local_identifiers.R"), local = knitr::knit_global())  # not in git, see README
+df_valpoly %>%
+  dplyr::filter(
+    patient_sample_key(sample_label) ==
+      patient_sample_key(VALPOLY_ID$specimen_a)
+  ) %>%
+  dplyr::select(
+    dplyr::everything()
+  )
+# PolyM_WR_7664	<accession>	5850	NA	2017	0	0	Run4	True_Sample
+
+sample_tbl %>%
+  dplyr::filter(
+    SampleID == "PollyMWR_7664" |
+      patient_sample_key(sample_label) ==
+        patient_sample_key(VALPOLY_ID$specimen_a)
+  ) %>%
+  dplyr::select(
+    dplyr::everything()
+  )
+#PolyM_WR_7664	<accession>	PolyM_WR	Polymicrobial, ePCR reference organism available
+molis_inventory %>%
+  dplyr::filter(
+    stringr::str_detect(
+      as.character(sample_label),
+      paste0(VALPOLY_ID$specimen_a, "|7664")
+    )
+  )
+# <accession>	<patient name removed>
+
+df_valpoly %>%
+  dplyr::filter(
+    sample_label %in% c(
+      VALPOLY_ID$specimen_a,
+      VALPOLY_ID$specimen_b
+    )
+  ) %>%
+  dplyr::select(
+    Sample,
+    sample_label,
+    dplyr::contains("ID_GEN"),
+    Patient
+  )
+
+
+```
+
+### Section 3 downstream objects
+
+The following objects are intentionally retained for subsequent Results
+sections:
+
+- `experts`, `df_compare`, `agreement_df`: expert-evaluation source data;
+- `irr_by_question`: inter-reviewer reliability;
+- `expert_q1`: taxon-level final Q1 adjudication;
+- `sample_verdict`: sample-level pathogen/contaminant summary;
+- `q2_summary`, `q3_summary`: expert-consensus clinical-impact summaries;
+- `q4_verification`: clinical-record follow-up verification dataset.
+
+The previous code comparing expert Q1 ratings with **decontam/microDecon** should
+be moved to the next Results section, *Computational decontamination versus
+expert adjudication*. The abundance-versus-Q1 analysis should be moved to the
+later section, *Taxonomic landscape and determinants of clinical relevance*.
+
+
+
+###### polymicrobial clinical evaluation
+
+## Clinical relevance of incremental polymicrobial 16S detections
+
+This block belongs in the **expert-adjudication R Markdown**, after `expert_q1`
+and the Q2/Q3 consensus objects have been created. It does not infer clinical
+relevance from taxonomy. Instead, it asks whether detections that extend beyond
+the ePCR result were adjudicated as pathogens, could modify therapy, or were not
+covered by administered therapy.
+
+For `PolyM_WR`, only detections additional to the recovered ePCR reference are
+considered incremental. For `PolyM_NR`, every 16S detection is incremental
+because ePCR provided no reportable organism-level result.
+
+```{r expert-poly-cmi-setup}
+poly_exp_required <- c(
+  "agreement_df", "expert_q1", "df_valpoly",
+  "prop_ci", "dir_tab"
+)
+
+poly_exp_missing <- poly_exp_required[
+  !vapply(poly_exp_required, exists, logical(1), inherits = TRUE)
+]
+
+if (length(poly_exp_missing)) {
+  stop(
+    "Expert polymicrobial add-on requires: ",
+    paste(poly_exp_missing, collapse = ", ")
+  )
+}
+
+POLY_EXP_BRIDGE_FILE <- file.path(
+  dir_tab,
+  "polymicrobial_detection_bridge_for_experts.rds"
+)
+
+if (!file.exists(POLY_EXP_BRIDGE_FILE)) {
+  stop(
+    "Missing polymicrobial bridge: ",
+    POLY_EXP_BRIDGE_FILE,
+    ". Knit the polymicrobial R Markdown first."
+  )
+}
+
+poly_exp_bridge <- readRDS(POLY_EXP_BRIDGE_FILE)
+
+poly_exp_taxkey <- function(x) {
+  x %>%
+    as.character() %>%
+    stringr::str_to_lower() %>%
+    stringr::str_replace_all("[^a-z0-9]", "")
+}
+
+poly_exp_samplekey <- function(x) {
+  x %>%
+    as.character() %>%
+    stringr::str_trim() %>%
+    stringr::str_remove("^\\+") %>%
+    stringr::str_to_lower()
+}
+
+poly_exp_crosswalk <- df_valpoly %>%
+  dplyr::transmute(
+    sample_label_key = poly_exp_samplekey(sample_label),
+    SampleID_seq = stringr::str_trim(as.character(Sample))
+  ) %>%
+  dplyr::filter(
+    !is.na(sample_label_key),
+    sample_label_key != "",
+    !is.na(SampleID_seq),
+    SampleID_seq != ""
+  ) %>%
+  dplyr::distinct()
+
+poly_exp_crosswalk_conflict <- poly_exp_crosswalk %>%
+  dplyr::count(sample_label_key, name = "n") %>%
+  dplyr::filter(n > 1)
+
+if (nrow(poly_exp_crosswalk_conflict)) {
+  print(poly_exp_crosswalk_conflict)
+  stop("Expert polymicrobial add-on: conflicting sample-label crosswalk.")
+}
+```
+
+### Build one expert Q1-Q3 record per taxon occurrence
+
+```{r expert-poly-cmi-q123}
+poly_exp_q23 <- agreement_df %>%
+  dplyr::filter(
+    Question %in% c("Q2", "Q3")
+  ) %>%
+  dplyr::select(
+    SampleID,
+    Taxon,
+    Question,
+    Consensus
+  ) %>%
+  tidyr::pivot_wider(
+    names_from = Question,
+    values_from = Consensus
+  )
+
+poly_exp_expert <- expert_q1 %>%
+  dplyr::transmute(
+    Expert_SampleID = as.character(SampleID),
+    sample_label = as.character(sample_label),
+    Taxon_expert = as.character(Taxon),
+    Q1 = dplyr::coalesce(as.character(Verdict), "Unresolved")
+  ) %>%
+  dplyr::left_join(
+    poly_exp_q23 %>%
+      dplyr::rename(
+        Expert_SampleID = SampleID,
+        Taxon_expert = Taxon
+      ),
+    by = c("Expert_SampleID", "Taxon_expert")
+  ) %>%
+  dplyr::mutate(
+    sample_label_key = poly_exp_samplekey(sample_label),
+    expert_taxon_key = poly_exp_taxkey(Taxon_expert)
+  ) %>%
+  dplyr::left_join(
+    poly_exp_crosswalk,
+    by = "sample_label_key"
+  )
+
+if (any(is.na(poly_exp_expert$SampleID_seq))) {
+  print(
+    poly_exp_expert %>%
+      dplyr::filter(is.na(SampleID_seq)) %>%
+      dplyr::distinct(
+        Expert_SampleID,
+        sample_label
+      )
+  )
+  stop(
+    "Some expert records could not be mapped to sequencing SampleID."
+  )
+}
+```
+
+### Match expert lineage labels to the original 16S detection identity
+
+```{r expert-poly-cmi-match}
+poly_exp_bridge_keyed <- poly_exp_bridge %>%
+  dplyr::select(-dplyr::any_of("sample_label")) %>%
+  dplyr::mutate(
+    raw_suffix = paste(
+      dplyr::coalesce(Genus, ""),
+      dplyr::coalesce(Species, ""),
+      sep = "_"
+    ),
+    raw_suffix_key = poly_exp_taxkey(raw_suffix)
+  )
+
+poly_exp_candidates <- poly_exp_expert %>%
+  dplyr::mutate(
+    ExpertRow = dplyr::row_number()
+  ) %>%
+  dplyr::inner_join(
+    poly_exp_bridge_keyed,
+    by = c("SampleID_seq" = "SampleID"),
+    relationship = "many-to-many"
+  ) %>%
+  dplyr::filter(
+    stringr::str_ends(
+      expert_taxon_key,
+      raw_suffix_key
+    )
+  )
+
+poly_exp_match_count <- poly_exp_candidates %>%
+  dplyr::count(
+    ExpertRow,
+    name = "n_detection_matches"
+  )
+
+poly_exp_expert_audit <- poly_exp_expert %>%
+  dplyr::mutate(
+    ExpertRow = dplyr::row_number()
+  ) %>%
+  dplyr::left_join(
+    poly_exp_match_count,
+    by = "ExpertRow"
+  ) %>%
+  dplyr::mutate(
+    n_detection_matches = dplyr::coalesce(
+      n_detection_matches,
+      0L
+    )
+  )
+
+poly_exp_ambiguous <- poly_exp_expert_audit %>%
+  dplyr::filter(n_detection_matches > 1)
+
+if (nrow(poly_exp_ambiguous)) {
+  print(poly_exp_ambiguous)
+  stop(
+    "Some expert polymicrobial taxa match >1 raw 16S detection. ",
+    "Inspect before continuing."
+  )
+}
+
+poly_exp_unmatched <- poly_exp_expert_audit %>%
+  dplyr::filter(n_detection_matches == 0)
+
+message(
+  sprintf(
+    "Polymicrobial expert matching: %d/%d expert taxon records uniquely matched.",
+    sum(poly_exp_expert_audit$n_detection_matches == 1),
+    nrow(poly_exp_expert_audit)
+  )
+)
+
+poly_exp_matched <- poly_exp_candidates %>%
+  dplyr::semi_join(
+    poly_exp_expert_audit %>%
+      dplyr::filter(n_detection_matches == 1) %>%
+      dplyr::select(ExpertRow),
+    by = "ExpertRow"
+  ) %>%
+  dplyr::select(
+    SampleID = SampleID_seq,
+    group_code,
+    sample_label,
+    specimen_type,
+    DetectionKey,
+    Taxon_16S,
+    reference_match,
+    incremental_detection,
+    reads,
+    rel_ab_pct,
+    Taxon_expert,
+    Q1,
+    Q2,
+    Q3
+  ) %>%
+  dplyr::distinct()
+
+readr::write_tsv(
+  poly_exp_unmatched,
+  file.path(
+    dir_tab,
+    "audit_polymicrobial_expert_unmatched.tsv"
+  )
+)
+
+
+```
+
+### Clinical endpoints for incremental 16S information
+
+```{r expert-poly-cmi-endpoints}
+poly_exp_incremental <- poly_exp_matched %>%
+  dplyr::filter(incremental_detection)
+
+poly_exp_exact <- function(x, n) {
+  if (!n) {
+    return(
+      tibble::tibble(
+        x = x,
+        n = n,
+        estimate = NA_real_,
+        lower = NA_real_,
+        upper = NA_real_,
+        label = "not estimable"
+      )
+    )
+  }
+
+  ci <- prop_ci(x, n)
+
+  tibble::tibble(
+    x = x,
+    n = n,
+    estimate = ci$est,
+    lower = ci$lo,
+    upper = ci$hi,
+    label = sprintf(
+      "%d/%d (%.1f%%; 95%% CI %.1f–%.1f)",
+      x, n, ci$est, ci$lo, ci$hi
+    )
+  )
+}
+
+# Taxon-level endpoints
+poly_exp_taxon_endpoints <- purrr::map_dfr(
+  c("PolyM_WR", "PolyM_NR"),
+  function(g) {
+
+    d <- poly_exp_incremental %>%
+      dplyr::filter(group_code == g)
+
+    q1d <- d %>%
+      dplyr::filter(Q1 %in% c("Pathogen", "Contaminant"))
+
+    q2d <- d %>%
+      dplyr::filter(Q2 %in% c("1", "2", "3"))
+
+    q3d <- d %>%
+      dplyr::filter(Q3 %in% c("1", "2"))
+
+    dplyr::bind_rows(
+      poly_exp_exact(
+        sum(q1d$Q1 == "Pathogen"),
+        nrow(q1d)
+      ) %>%
+        dplyr::mutate(
+          group_code = g,
+          level = "Taxon",
+          endpoint = "Incremental detection adjudicated as pathogen"
+        ),
+
+      poly_exp_exact(
+        sum(q2d$Q2 %in% c("1", "2")),
+        nrow(q2d)
+      ) %>%
+        dplyr::mutate(
+          group_code = g,
+          level = "Taxon",
+          endpoint = "Incremental detection could modify antimicrobial therapy"
+        ),
+      poly_exp_exact(
+  sum(q2d$Q2 == "1"),
+  nrow(q2d)
+) %>%
+  dplyr::mutate(
+    group_code = g,
+    level = "Taxon",
+    endpoint = "Incremental detection supporting broader antimicrobial coverage"
+  ),
+
+poly_exp_exact(
+  sum(q2d$Q2 == "2"),
+  nrow(q2d)
+) %>%
+  dplyr::mutate(
+    group_code = g,
+    level = "Taxon",
+    endpoint = "Incremental detection supporting narrower antimicrobial coverage"
+  ),
+
+      poly_exp_exact(
+        sum(q3d$Q3 == "2"),
+        nrow(q3d)
+      ) %>%
+        dplyr::mutate(
+          group_code = g,
+          level = "Taxon",
+          endpoint = "Incremental detection not covered by administered therapy"
+        )
+    )
+  }
+)
+
+poly_exp_specimen_endpoint <- function(df, endpoint_text) {
+  purrr::map_dfr(
+    c("PolyM_WR", "PolyM_NR"),
+    function(g) {
+      d <- dplyr::filter(df, group_code == g)
+
+      poly_exp_exact(
+        sum(d$positive),
+        nrow(d)
+      ) %>%
+        dplyr::mutate(
+          group_code = g,
+          level = "Specimen",
+          endpoint = endpoint_text
+        )
+    }
+  )
+}
+
+# Q2 — Direction of potential antimicrobial modification
+# Denominator: specimens with >=1 resolved incremental Q2 assessment
+
+poly_exp_specimen_q2_direction <- poly_exp_incremental %>%
+  dplyr::group_by(group_code, SampleID) %>%
+  dplyr::summarise(
+    n_resolved = sum(Q2 %in% c("1", "2", "3")),
+
+    any_broader = any(
+      Q2 == "1",
+      na.rm = TRUE
+    ),
+
+    any_narrower = any(
+      Q2 == "2",
+      na.rm = TRUE
+    ),
+
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(n_resolved > 0)
+
+stopifnot(
+  !anyNA(poly_exp_specimen_q2_direction$any_broader),
+  !anyNA(poly_exp_specimen_q2_direction$any_narrower)
+)
+
+
+poly_exp_specimen_q2_broader <-
+  poly_exp_specimen_endpoint(
+    poly_exp_specimen_q2_direction %>%
+      dplyr::mutate(
+        positive = any_broader
+      ),
+    "Specimen with ≥1 incremental detection supporting broader therapy"
+  )
+
+
+poly_exp_specimen_q2_narrower <-
+  poly_exp_specimen_endpoint(
+    poly_exp_specimen_q2_direction %>%
+      dplyr::mutate(
+        positive = any_narrower
+      ),
+    "Specimen with ≥1 incremental detection supporting narrower therapy"
+  )
+
+
+# Specimen-level clinical endpoints
+# Denominator for each endpoint:
+# specimens with >=1 RESOLVED incremental taxon assessment
+# for the corresponding expert question.
+#
+# A specimen is positive if >=1 resolved incremental detection
+# meets the clinically relevant endpoint.
+#
+# IMPORTANT:
+# na.rm = TRUE is required because a specimen may contain both
+# resolved and unresolved taxon-level assessments.
+
+# Q1 — >=1 incremental detection adjudicated as pathogen
+poly_exp_specimen_q1 <- poly_exp_incremental %>%
+
+  dplyr::group_by(
+    group_code,
+    SampleID
+  ) %>%
+
+  dplyr::summarise(
+
+    n_resolved =
+      sum(
+        Q1 %in% c(
+          "Pathogen",
+          "Contaminant"
+        )
+      ),
+
+    positive =
+      any(
+        Q1 == "Pathogen",
+        na.rm = TRUE
+      ),
+
+    .groups = "drop"
+  ) %>%
+
+  dplyr::filter(
+    n_resolved > 0
+  )
+
+
+# Q2 — >=1 incremental detection that could modify therapy
+#
+# Q2:
+#   1 = broader coverage needed
+#   2 = narrower coverage possible
+#   3 = no treatment change
+poly_exp_specimen_q2 <- poly_exp_incremental %>%
+
+  dplyr::group_by(
+    group_code,
+    SampleID
+  ) %>%
+
+  dplyr::summarise(
+
+    n_resolved =
+      sum(
+        Q2 %in% c(
+          "1",
+          "2",
+          "3"
+        )
+      ),
+
+    positive =
+      any(
+        Q2 %in% c(
+          "1",
+          "2"
+        ),
+        na.rm = TRUE
+      ),
+
+    .groups = "drop"
+  ) %>%
+
+  dplyr::filter(
+    n_resolved > 0
+  )
+
+
+# Q3 — >=1 incremental detection not covered by therapy
+#
+# Q3:
+#   1 = covered
+#   2 = not covered
+
+# Q3 — >=1 incremental detection not covered by administered therapy
+# Q3: 1 = covered; 2 = not covered
+
+poly_exp_specimen_q3 <- poly_exp_incremental %>%
+  dplyr::group_by(group_code, SampleID) %>%
+  dplyr::summarise(
+    n_resolved = sum(Q3 %in% c("1", "2")),
+
+    positive = any(
+      Q3 == "2",
+      na.rm = TRUE
+    ),
+
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(n_resolved > 0)
+
+stopifnot(
+  !anyNA(poly_exp_specimen_q1$positive),
+  !anyNA(poly_exp_specimen_q2$positive),
+  !anyNA(poly_exp_specimen_q3$positive),
+
+  !anyNA(poly_exp_specimen_q2_direction$any_broader),
+  !anyNA(poly_exp_specimen_q2_direction$any_narrower)
+)
+
+
+# Final specimen-level endpoint table
+
+poly_exp_specimen_endpoints <- dplyr::bind_rows(
+
+  poly_exp_specimen_endpoint(
+    poly_exp_specimen_q1,
+    "Specimen with ≥1 incremental pathogen detection"
+  ),
+
+  poly_exp_specimen_endpoint(
+    poly_exp_specimen_q2,
+    "Specimen with ≥1 incremental detection that could modify therapy"
+  ),
+
+  poly_exp_specimen_q2_broader,
+
+  poly_exp_specimen_q2_narrower,
+
+  poly_exp_specimen_endpoint(
+    poly_exp_specimen_q3,
+    "Specimen with ≥1 incremental detection not covered by therapy"
+  )
+)
+
+
+poly_exp_specimen_endpoints
+
+# why specimen-level here?
+# Because Figure 3 is answering the clinical specimen question: did sequencing add something clinically relevant in this specimen?
+# The taxon-level results—51/90, 39/70, etc.—are valuable but belong in Table S3B, not the main figure.
+
+
+# FIGURE 3C — clinical relevance of incremental detections
+FIG3_BASE_FILE <- file.path(
+  dir_tab,
+  "Figure3_polymicrobial_AB.rds"
+)
+
+if (!file.exists(FIG3_BASE_FILE)) {
+  stop(
+    "Missing Figure 3 A/B source file: ",
+    FIG3_BASE_FILE,
+    ". Knit the polymicrobial Rmd first."
+  )
+}
+
+fig3_base <- readRDS(FIG3_BASE_FILE)
+
+p_poly_A <- fig3_base$p_poly_A
+p_poly_B <- fig3_base$p_poly_B
+POLY_COL <- fig3_base$POLY_COL
+
+
+fig3_c_dat <- poly_exp_specimen_endpoints %>%
+
+  dplyr::filter(
+    endpoint %in% c(
+      "Specimen with ≥1 incremental pathogen detection",
+      "Specimen with ≥1 incremental detection that could modify therapy",
+      "Specimen with ≥1 incremental detection not covered by therapy"
+    )
+  ) %>%
+  dplyr::mutate(
+    Group = dplyr::recode(
+      group_code,
+      PolyM_WR = "PolyM_WR",
+      PolyM_NR = "PolyM_NR"
+    ),
+
+    Endpoint = dplyr::recode(
+  endpoint,
+
+  "Specimen with ≥1 incremental pathogen detection" =
+    "≥1 incremental pathogen",
+
+  "Specimen with ≥1 incremental detection that could modify therapy" =
+    "Potential treatment modification",
+
+  "Specimen with ≥1 incremental detection not covered by therapy" =
+    "≥1 incremental finding not covered by therapy"
+),
+    Group = factor(
+      Group,
+      levels = c("PolyM_WR", "PolyM_NR")
+    ),
+
+    Endpoint = factor(
+  Endpoint,
+  levels = rev(
+    c(
+      "≥1 incremental pathogen",
+      "Potential treatment modification",
+      "≥1 incremental finding not covered by therapy"
+    )
+  )
+),
+
+    count = sprintf("%d/%d", x, n)
+  )
+
+
+fig3_dodge <- ggplot2::position_dodge(
+  width = 0.55
+)
+
+
+p_poly_C <- ggplot2::ggplot(
+  fig3_c_dat,
+  ggplot2::aes(
+    x = estimate,
+    y = Endpoint,
+    colour = Group
+  )
+) +
+
+  ggplot2::geom_errorbarh(
+    ggplot2::aes(
+      xmin = lower,
+      xmax = upper
+    ),
+    height = 0.15,
+    linewidth = 0.6,
+    position = fig3_dodge
+  ) +
+
+  ggplot2::geom_point(
+    size = 2.3,
+    position = fig3_dodge
+  ) +
+
+  ggplot2::geom_text(
+  ggplot2::aes(
+    x = upper + 2.5,
+    label = count,
+    group = Group
+  ),
+  colour = "#1A1A1A",
+  hjust = 0,
+  size = 2.7,
+  position = fig3_dodge
+) +
+
+  ggplot2::scale_colour_manual(
+    values = c(
+      PolyM_WR = "#0072B2",
+      PolyM_NR = "#009E73"
+    ),
+    name = NULL
+  ) +
+
+  ggplot2::scale_x_continuous(
+    breaks = c(0, 25, 50, 75, 100),
+    expand = ggplot2::expansion(mult = c(0, 0))
+  ) +
+
+  ggplot2::coord_cartesian(
+  xlim = c(0, 110),
+  clip = "off"
+)+
+
+  ggplot2::labs(
+    title = "Clinical relevance of incremental detections",
+    x = "Specimens, % (95% CI)",
+    y = NULL
+  ) +
+
+  ggplot2::theme_classic(
+    base_size = 9
+  ) +
+
+  ggplot2::theme(
+    plot.title = ggplot2::element_text(
+      face = "bold",
+      size = 10,
+      margin = ggplot2::margin(b = 5)
+    ),
+    legend.position = "top",
+    axis.title = ggplot2::element_text(size = 9),
+    axis.text = ggplot2::element_text(size = 8.5),
+    axis.line.y = ggplot2::element_blank(),
+    axis.ticks.y = ggplot2::element_blank(),
+    plot.margin = ggplot2::margin(5, 18, 5, 5)
+  )
+
+p_poly_C
+
+poly_exp_clinical_endpoints <- dplyr::bind_rows(
+  poly_exp_taxon_endpoints,
+  poly_exp_specimen_endpoints
+) %>%
+  dplyr::select(
+    group_code,
+    level,
+    endpoint,
+    x,
+    n,
+    estimate,
+    lower,
+    upper,
+    label
+  )
+
+poly_exp_clinical_endpoints
+
+# TABLE S3B — Clinical relevance of incremental 16S findings
+# During the discussion, experts said the direction of potential treatment modification should be shown, because broadening and narrowing have different clinical meanings.
+poly_exp_table_source <- poly_exp_clinical_endpoints %>%
+  dplyr::mutate(
+    Group = dplyr::recode(
+      group_code,
+      PolyM_WR = "PolyM_WR — additional to ePCR reference",
+      PolyM_NR = "PolyM_NR — ePCR uninterpretable"
+    ),
+    Result = label
+  ) %>%
+  dplyr::select(
+    Level = level,
+    Endpoint = endpoint,
+    Group,
+    Result
+  ) %>%
+  tidyr::pivot_wider(
+    names_from = Group,
+    values_from = Result
+  )
+
+TableS3B_poly_expert <- poly_exp_table_source %>%
+  gt::gt(
+    rowname_col = "Endpoint",
+    groupname_col = "Level"
+  ) %>%
+  gt::tab_header(
+    title = gt::md(
+      "**Table S3B. Clinical relevance of incremental 16S findings in polymicrobial specimens**"
+    )
+  ) %>%
+  gt::cols_align(
+    align = "center",
+    columns = dplyr::everything()
+  ) %>%
+  gt::tab_source_note(
+  gt::md(
+    paste0(
+      "**Notes:** ",
+      "**PolyM_WR:** only 16S detections additional to the ePCR reference ",
+      "organism are included. **PolyM_NR:** all 16S detections are incremental ",
+      "because ePCR yielded no reportable organism-level result. ",
+      "Q1 pathogen status uses the final binary majority adjudication; ",
+      "Q2 indicates whether an incremental detection could support broader ",
+      "antimicrobial coverage, narrower antimicrobial coverage, or no treatment ",
+      "modification; Q3 indicates whether the detected organism was covered by ",
+      "administered therapy. Unresolved assessments are excluded from each ",
+      "corresponding denominator. Exact Clopper–Pearson 95% CIs are shown."
+    )
+  )
+) %>%
+  gt::tab_options(
+    table.font.size = gt::pct(86),
+    data_row.padding = gt::px(3),
+    heading.align = "left"
+  )
+
+TableS3B_poly_expert
+
+TableS3B_notes <- tibble::tibble(
+  Item = c(
+    "Title",
+    "Notes"
+  ),
+  Text = c(
+    "Table S3B. Clinical relevance of incremental 16S findings in polymicrobial specimens",
+
+    paste0(
+      "PolyM_WR includes only 16S detections additional to the ePCR reference ",
+      "organism. In PolyM_NR, all 16S detections are considered incremental ",
+      "because ePCR yielded no reportable organism-level result. ",
+      "Q1 pathogen status uses the final binary majority adjudication. ",
+      "Q2 indicates whether an incremental detection could support broader ",
+      "antimicrobial coverage, narrower antimicrobial coverage, or no treatment ",
+      "modification. Q3 indicates whether the detected organism was covered by ",
+      "administered therapy. Unresolved assessments are excluded from the ",
+      "corresponding denominator. Exact Clopper–Pearson 95% confidence intervals ",
+      "are shown."
+    )
+  )
+)
+
+writexl::write_xlsx(
+  list(
+    `Table S3B` = poly_exp_table_source,
+    `Caption and notes` = TableS3B_notes
+  ),
+  file.path(
+    dir_cmi_supp,
+    "TableS3B_incremental_16S_clinical_relevance.xlsx"
+  )
+)
+
+
+writexl::write_xlsx(
+  list(
+    Clinical_endpoints = poly_exp_clinical_endpoints,
+    Matched_taxa = poly_exp_matched,
+    Incremental_taxa = poly_exp_incremental,
+    Unmatched_expert_taxa = poly_exp_unmatched
+  ),
+  file.path(
+    dir_cmi_source,
+    "TableS3B_incremental_16S_clinical_relevance_source.xlsx"
+  )
+)
+
+gt::gtsave(
+  TableS3B_poly_expert,
+  filename = "TableS3B_incremental_16S_clinical_relevance.html",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  TableS3B_poly_expert,
+  filename = "TableS3B_incremental_16S_clinical_relevance.pdf",
+  path = dir_cmi_review
+)
+
+gt::gtsave(
+  TableS3B_poly_expert,
+  filename = "TableS3B_incremental_16S_clinical_relevance.png",
+  path = dir_cmi_review,
+  zoom = 3,
+  expand = 5
+)
+
+# FINAL MAIN FIGURE 3
+Figure3_added_information <-
+  (
+    p_poly_A +
+      patchwork::plot_spacer() +
+      p_poly_B +
+      patchwork::plot_layout(
+        widths = c(1.45, 0.08, 1)
+      )
+  ) /
+  p_poly_C +
+  patchwork::plot_layout(
+    heights = c(1.05, 0.80)
+  ) +
+  patchwork::plot_annotation(
+    tag_levels = "A"
+  )
+
+
+Figure3_added_information
+
+
+# Vector master
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure3_added_diagnostic_information_beyond_ePCR.pdf"
+  ),
+  Figure3_added_information,
+  width = 180,
+  height = 145,
+  units = "mm",
+  device = grDevices::cairo_pdf
+)
+
+# Publication TIFF
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure3_added_diagnostic_information_beyond_ePCR.tiff"
+  ),
+  Figure3_added_information,
+  width = 180,
+  height = 145,
+  units = "mm",
+  dpi = 600,
+  compression = "lzw",
+  bg = "white"
+)
+
+# Review PNG
+ggplot2::ggsave(
+  file.path(
+    dir_fig,
+    "Figure3_added_diagnostic_information_beyond_ePCR.png"
+  ),
+  Figure3_added_information,
+  width = 220,
+  height = 180,
+  units = "mm",
+  dpi = 600,
+  bg = "white"
+)
+
+
+# Complete source data for all three panels
+writexl::write_xlsx(
+  list(
+    Figure3A_taxonomic_resolution =
+      fig3_base$poly_prop_fig,
+
+    Figure3B_taxa_per_specimen =
+      fig3_base$poly_count_fig,
+
+    Figure3B_summary =
+      fig3_base$poly_count_summary,
+
+    Figure3C_incremental_clinical_relevance =
+      fig3_c_dat
+  ),
+  file.path(
+    dir_cmi_source,
+    "Figure3_source_data.xlsx"
+  )
+)
+
+# poly_exp_incremental
+# ↓
+# poly_exp_taxon_endpoints
+# ↓
+# CORRECT specimen-level Q1/Q2/Q3 definitions
+# ↓
+# poly_exp_specimen_endpoint()
+# ↓
+# poly_exp_specimen_endpoints
+# ↓
+# poly_exp_clinical_endpoints 
+# ↓
+# Table S3B
+# ↓
+# Figure 3C
+```
+## so after discussion with Claire and experts we fixed this:
+<!-- Figure 3C label changed to “Potential treatment modification”. -->
+<!-- Figure 3C label changed to “≥1 incremental finding not covered by therapy”. -->
+<!-- Figure remains a compact three-endpoint specimen-level summary. -->
+<!-- Table S3B retains the overall treatment-modification endpoint. -->
+<!-- Table S3B adds broader and narrower Q2 results separately at taxon level.  -->
+<!-- Table S3B adds broader and narrower results separately at specimen level. -->
+<!-- Q3 “not covered” remains separate. -->
+<!-- Exact 95% CIs remain unchanged. -->
+<!-- The Table S3B note now explains Q2 appropriately. -->
+
+```{r}
+poly_exp_specimen_endpoints
+# Complete 3-reviewer ratings per question
+complete_counts <- tibble(
+  Question = c("Q1", "Q2", "Q3", "Q4"),
+  n_complete = c(
+    sum(complete.cases(df_compare[, c("Q1_1", "Q1_2", "Q1_3")])),
+    sum(complete.cases(df_compare[, c("Q2_1", "Q2_2", "Q2_3")])),
+    sum(complete.cases(df_compare[, c("Q3_1", "Q3_2", "Q3_3")])),
+    sum(complete.cases(df_compare[, c("Q4_1", "Q4_2", "Q4_3")]))
+  )
+)
+
+complete_counts
+
+```
+
+```{r}
+irr_by_question %>%
+  dplyr::select(
+    Question,
+    n_complete_3reviewer,
+    fleiss_kappa,
+    fleiss_p,
+    n_pair_12,
+    kappa_12,
+    n_pair_13,
+    kappa_13,
+    n_pair_23,
+    kappa_23
+  ) %>%
+  print(n = Inf, width = Inf)
+```
+```{r}
+for (q in c("Q1", "Q2", "Q3", "Q4")) {
+
+  cols <- paste0(q, "_", 1:3)
+
+  x <- df_compare %>%
+    select(all_of(cols)) %>%
+    filter(complete.cases(.))
+
+  cat("\n", q, "\n")
+  cat("Complete evaluations:", nrow(x), "\n")
+
+  if (nrow(x) > 0) {
+    print(
+      irr::kappam.fleiss(
+        as.matrix(x)
+      )
+    )
+  }
+}
+```
+
+
+Clinically interesting questions already answered here:
+
+This notebook now answers several strong questions:
+- How reproducible was expert interpretation?
+  we have reviewer distributions, Fleiss κ, pairwise Cohen κ, majority agreement and clinically major/minor disagreement.    Pasted text
+- How often were 16S taxa judged pathogens rather than contaminants?
+  Final Q1 collapses known/likely pathogen into pathogen and gives the main clinical classification.
+- Could 16S potentially change antimicrobial treatment?
+  Yes, at taxon, specimen and patient levels, with patient level as the main clinical endpoint.
+- Would that change be broader or narrower?
+  Yes, explicitly separated.
+- Does 16S alter the inferred complexity of infection?
+  Table S3C addresses this directly.
+- In polymicrobial cases, are incremental 16S detections clinically relevant?
+  Table S3B/Figure 3 answer whether they are pathogens, could modify therapy and were not covered.
+  
+  
+What happened clinically when a relevant finding was not covered by therapy?
+That is the only major clinical endpoint still pending because it requires objective record review (Florian will do). this notebook already builds the correct review cohort from Q3 = not covered and writes the verification file. That should remain pending rather than be analytically inferred.
+  
