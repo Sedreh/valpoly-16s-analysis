@@ -1107,10 +1107,14 @@ genus name. The code therefore writes a template for the observed genera and
 does not analyse these traits until the file has been reviewed.
 
 ```{r poly-cmi-traits}
-POLY_CMI_TRAIT_FILE <- prev_path(file.path(
-  dir_tab,
-  "taxon_microbiology_traits_REVIEW.csv"
-))
+# Hand-reviewed trait list: read the reviewed copy from the previous results
+# folder; if none exists yet, a template is written to the NEW folder.
+POLY_CMI_TRAIT_FILE <- if (file.exists(file.path(dir_prev, "tables",
+                                                 "taxon_microbiology_traits_REVIEW.csv"))) {
+  curated_input(file.path("tables", "taxon_microbiology_traits_REVIEW.csv"))
+} else {
+  file.path(dir_tab, "taxon_microbiology_traits_REVIEW.csv")
+}
 
 poly_cmi_observed_genera <- poly_detections %>%
   dplyr::filter(

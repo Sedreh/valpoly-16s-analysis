@@ -35,6 +35,7 @@ Do not force-add them. If something sensitive is ever committed, deleting it in 
 - `new_out_dir` = the **new** results folder. Every table, figure, audit file and bridge `.rds` of a run is written here.
   The notebook stops if `new_out_dir` is the previous folder or inside it.
 - `prev_path()` reads a file from the new folder if it exists, otherwise from the same place in the previous folder
+- `curated_input()` reads hand-curated inputs (manual Table 2 calls, 71-specimen metadata, reviewed trait list) **always** from the previous folder and checks required columns, so an automatic file with the same name in the new folder is never used by mistake.
   (hand-curated inputs such as the manual Table 2 calls). Each such read is logged in `inputs_read_from_previous_results.tsv`.
 - `check_prev_untouched()` (end of notebook 06) stops if any file in the previous folder was added or changed during the run.
 

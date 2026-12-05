@@ -177,9 +177,13 @@ clinical8 <- clinical8 %>%
 
 
 # Additional metadata for retained-read, non-expert specimens
-additional_file8 <- path.expand(
-  "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_modification_after_Expert_discussion/missing_from_expert_completed_71.xlsx"
-)
+additional_file8 <- if (exists("curated_input")) {
+  curated_input("missing_from_expert_completed_71.xlsx")
+} else {
+  path.expand(
+    "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_modification_after_Expert_discussion/missing_from_expert_completed_71.xlsx"
+  )
+}
 
 stopifnot(file.exists(additional_file8))
 
