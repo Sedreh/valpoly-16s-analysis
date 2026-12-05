@@ -41,6 +41,13 @@ For Q1, majority adjudication was subsequently collapsed into pathogen, contamin
 3.8 Clinical impact from Q2–Q3 and objective Q4 follow-up
 
 
+this notebook combines information from different sources:
+- 16S sequencing data, identifying specimens and bacterial taxa.
+- Clinical experts' Excel files, containing their Q1–Q4 evaluations.
+- Clinical metadata, including specimen type, anatomical site and patient identifiers.
+- The MOLIS inventory, used to associate specimens with patients.
+
+
 ```{r expert-section-checks, include=FALSE}
 required_objects <- c(
   "dir_expert", "dir_tab", "dir_fig",
@@ -4124,8 +4131,10 @@ patient_crosswalk <- molis_inventory %>%
     Patient
   )
 
-# Manually verified patient mapping for specimen missing from MOLIS inventory
-if (!exists("VALPOLY_ID")) source(Sys.getenv("VALPOLY_LOCAL_IDS", "~/Documents/Projects/Valpoly/valpoly_local_identifiers.R"), local = knitr::knit_global())  # not in git, see README
+# Manual patient mapping for the specimen absent from MOLIS.
+# Identifiers come from the local, untracked identifier file.
+if (!exists("VALPOLY_ID")) source(Sys.getenv("VALPOLY_LOCAL_IDS", "~/Documents/Projects/Valpoly/valpoly_local_identifiers.R"), local = knitr::knit_global())  # not in git
+
 manual_patient_crosswalk <- tibble::tibble(
   sample_label_key = patient_sample_key(VALPOLY_ID$specimen_a),
   Patient = VALPOLY_ID$patient_a,
@@ -4133,13 +4142,6 @@ manual_patient_crosswalk <- tibble::tibble(
   mapping_source = "Manual clinical-record verification"
 )
 
-readr::write_tsv(
-  manual_patient_crosswalk,
-  file.path(
-    dir_tab,
-    "audit_manual_patient_crosswalk.tsv"
-  )
-)
 
 patient_crosswalk <- patient_crosswalk %>%
   dplyr::select(
@@ -5082,53 +5084,142 @@ p_uncovered_outcome <- q4_outcome_summary %>%
 
 names(sample_impact)
 
+# Verify that the missing specimen has one patient assignment
+# without printing the patient identifier.
+
+patient_check <- patient_crosswalk %>%
+  dplyr::filter(
+    sample_label_key ==
+      patient_sample_key(VALPOLY_ID$specimen_a)
+  )
+
+stopifnot(
+  nrow(patient_check) == 1L,
+  !is.na(patient_check$Patient),
+  nzchar(trimws(as.character(patient_check$Patient)))
+)
+
+cat("Patient mapping verified structurally.\n")
+
 
 # Check the unmapped specimen in all available metadata sources
-if (!exists("VALPOLY_ID")) source(Sys.getenv("VALPOLY_LOCAL_IDS", "~/Documents/Projects/Valpoly/valpoly_local_identifiers.R"), local = knitr::knit_global())  # not in git, see README
+# Audit: PolyM_WR_7664 — specimen missing from MOLIS crosswalk
+# Known specimen accession from expert evaluation
+if (!exists("VALPOLY_ID")) source(Sys.getenv("VALPOLY_LOCAL_IDS", "~/Documents/Projects/Valpoly/valpoly_local_identifiers.R"), local = knitr::knit_global())  # not in git
+target_sample <- VALPOLY_ID$specimen_a
+target_sample_id <- "PollyMWR_7664"
+
+# 1. Check original VALPOLY sequencing metadata
 df_valpoly %>%
   dplyr::filter(
     patient_sample_key(sample_label) ==
-      patient_sample_key(VALPOLY_ID$specimen_a)
+      patient_sample_key(target_sample)
   ) %>%
-  dplyr::select(
-    dplyr::everything()
-  )
-# PolyM_WR_7664	<accession>	5850	NA	2017	0	0	Run4	True_Sample
+  dplyr::select(dplyr::everything())
 
+# 2. Check curated sample metadata
 sample_tbl %>%
   dplyr::filter(
-    SampleID == "PollyMWR_7664" |
+    SampleID == target_sample_id |
       patient_sample_key(sample_label) ==
-        patient_sample_key(VALPOLY_ID$specimen_a)
+        patient_sample_key(target_sample)
   ) %>%
-  dplyr::select(
-    dplyr::everything()
+  dplyr::select(dplyr::everything())
+
+# 3. Check whether this specimen exists in MOLIS
+molis_matches <- molis_inventory %>%
+  dplyr::filter(
+    patient_sample_key(sample_label) ==
+      patient_sample_key(target_sample)
   )
-#PolyM_WR_7664	<accession>	PolyM_WR	Polymicrobial, ePCR reference organism available
+
+# Report presence without displaying patient information
+cat(
+  "Matching MOLIS records:",
+  nrow(molis_matches),
+  "\n"
+)
+
+# 4. Confirm the manual crosswalk contains exactly one mapping
+stopifnot(
+  exists("manual_patient_crosswalk"),
+  sum(
+    manual_patient_crosswalk$sample_label_key ==
+      patient_sample_key(target_sample),
+    na.rm = TRUE
+  ) == 1L
+)
+
+cat("Manual specimen mapping is present.\n")
+
+
+# Check how many specimens lack patient identifiers
+# in the current MOLIS inventory.
+
 molis_inventory %>%
-  dplyr::filter(
-    stringr::str_detect(
-      as.character(sample_label),
-      paste0(VALPOLY_ID$specimen_a, "|7664")
+  dplyr::summarise(
+    n_inventory_specimens = dplyr::n_distinct(sample_label),
+    n_missing_patient = sum(
+      is.na(Patient) | trimws(as.character(Patient)) == ""
     )
   )
-# <accession>	<patient name removed>
 
-df_valpoly %>%
-  dplyr::filter(
-    sample_label %in% c(
-      VALPOLY_ID$specimen_a,
-      VALPOLY_ID$specimen_b
+key_check <- function(x) {
+  x |>
+    as.character() |>
+    stringr::str_trim() |>
+    stringr::str_remove("^\\+") |>
+    stringr::str_to_lower()
+}
+
+unmatched_expert_specimens <- df_compare %>%
+  dplyr::distinct(sample_label) %>%
+  dplyr::mutate(key = key_check(sample_label)) %>%
+  dplyr::anti_join(
+    molis_inventory %>%
+      dplyr::transmute(
+        key = key_check(sample_label)
+      ) %>%
+      dplyr::distinct(),
+    by = "key"
+  )
+
+cat(
+  "Expert-reviewed specimens absent from MOLIS:",
+  nrow(unmatched_expert_specimens),
+  "\n"
+)
+
+print(unmatched_expert_specimens, n = Inf)
+```
+
+```{r}
+# Final patient-linkage audit
+patient_crosswalk %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n_distinct(sample_label_key),
+    n_patients = dplyr::n_distinct(
+      Patient[!is.na(Patient) & Patient != ""]
+    ),
+    n_missing_patient = sum(
+      is.na(Patient) | trimws(Patient) == ""
+    ),
+    n_duplicate_specimens = sum(
+      duplicated(sample_label_key)
     )
-  ) %>%
-  dplyr::select(
-    Sample,
-    sample_label,
-    dplyr::contains("ID_GEN"),
-    Patient
   )
 
 
+sample_impact %>%
+  dplyr::summarise(
+    n_specimens = dplyr::n_distinct(sample_label),
+    n_patients = dplyr::n_distinct(
+      Patient[!is.na(Patient) & Patient != ""]
+    ),
+    n_missing_patient = sum(
+      is.na(Patient) | trimws(Patient) == ""
+    )
+  )
 ```
 
 ### Section 3 downstream objects
