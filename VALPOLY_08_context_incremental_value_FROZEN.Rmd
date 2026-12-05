@@ -2,8 +2,9 @@
 title: "VALPOLY — Exploratory clinical-context analysis of 136 curated specimens"
 output: html_document
 params:
-  # Same output root as the main VALPOLY Rmd: params$out_dir
-  valpoly_out_dir: "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_modification_after_Expert_discussion"
+  # Only used if dir_out is not already defined by the main VALPOLY session.
+  # Must be the NEW results folder (new_out_dir), never the previous one.
+  valpoly_out_dir: "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_CMI_final_2026-12"
 ---
 
 
@@ -50,13 +51,19 @@ missing_pkgs <- required_pkgs[
 if (length(missing_pkgs)) stop("Install missing packages: ", paste(missing_pkgs, collapse = ", "))
 
 # Reuse exactly the outputs from the first VALPOLY Rmd (Sections 1, 3, 6).
-valpoly_out8 <- path.expand(params$valpoly_out_dir)
+# Write into the same NEW results folder as the main session (dir_out).
+valpoly_out8 <- if (exists("dir_out")) dir_out else path.expand(params$valpoly_out_dir)
+if (exists("dir_prev") &&
+    startsWith(paste0(norm_dir(valpoly_out8), "/"), paste0(norm_dir(dir_prev), "/"))) {
+  stop("Section 8 output folder is inside the previous results folder: ", valpoly_out8)
+}
+read8 <- if (exists("prev_path")) prev_path else identity
 dir_tab8 <- file.path(valpoly_out8, "tables")
 dir_source8 <- file.path(dir_tab8, "CMI_submission_tables",
                          "03_Source_data_not_for_submission")
-curated_file8 <- file.path(dir_source8, "specimen_context_136.rds")
-clinical_crosswalk_file8 <- file.path(dir_source8, "clinical_context_269.rds")
-bridge6_file8 <- file.path(dir_tab8, "VALPOLY_section6_taxa_clinical_bridge.rds")
+curated_file8 <- read8(file.path(dir_source8, "specimen_context_136.rds"))
+clinical_crosswalk_file8 <- read8(file.path(dir_source8, "clinical_context_269.rds"))
+bridge6_file8 <- read8(file.path(dir_tab8, "VALPOLY_section6_taxa_clinical_bridge.rds"))
 
 required_files8 <- c(curated_file8, clinical_crosswalk_file8, bridge6_file8)
 if (!all(file.exists(required_files8))) {
