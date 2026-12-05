@@ -52,7 +52,8 @@ required_tx_objects <- c(
   "strip_db_suffix", "clean_epithet",
   "sample_depth",
   "dir_tab", "dir_fig",
-  "dir_cmi_main", "dir_cmi_review", "dir_cmi_supp"
+  "dir_cmi_main", "dir_cmi_review", "dir_cmi_supp",
+  "save_final"
 )
 
 missing_tx_objects <- required_tx_objects[
@@ -3322,6 +3323,46 @@ print(
   n = Inf,
   width = Inf
 )
+```
+
+
+```{r tx6-final-outputs}
+# Copy the final Section 6 figures and tables into the single final folder
+# (dir_final, defined in Section 1_2). Item labels follow the current
+# numbering; renumber here once the CMI display-item list is fixed.
+nb6 <- "06_taxonomic_landscape"
+
+save_final(
+  file.path(dir_fig, c("Figure5_taxonomic_landscape.pdf",
+                       "Figure5_taxonomic_landscape.png")),
+  item = "Figure 5", where = "Main", notebook = nb6
+)
+save_final(
+  c(file.path(dir_cmi_main, "Table4_taxa_clinical_adjudication.xlsx"),
+    file.path(dir_cmi_review, c("Table4_taxa_clinical_adjudication.pdf",
+                                "Table4_taxa_clinical_adjudication.png"))),
+  item = "Table 4", where = "Main", notebook = nb6
+)
+save_final(
+  c(file.path(dir_cmi_supp, "TableS4A_abundance_pathogen_classification.xlsx"),
+    file.path(dir_cmi_review, c("TableS4A_abundance_pathogen_classification.pdf",
+                                "TableS4A_abundance_pathogen_classification.png"))),
+  item = "Table S4A", where = "Supplementary", notebook = nb6
+)
+save_final(
+  c(file.path(dir_cmi_supp, "TableS4B_mixed_model_diagnostics.xlsx"),
+    file.path(dir_cmi_review, c("TableS4B_mixed_model_diagnostics.pdf",
+                                "TableS4B_mixed_model_diagnostics.png"))),
+  item = "Table S4B", where = "Supplementary", notebook = nb6
+)
+save_final(
+  c(file.path(dir_tab, "TableS5_selected_taxa_clinical_interpretation.xlsx"),
+    file.path(dir_fig, c("TableS5_selected_taxa_clinical_interpretation.pdf",
+                         "TableS5_selected_taxa_clinical_interpretation.png"))),
+  item = "Table S5", where = "Supplementary", notebook = nb6
+)
+
+message("Section 6 final outputs copied to: ", dir_final)
 ```
 
 

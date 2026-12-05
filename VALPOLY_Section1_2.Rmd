@@ -21,6 +21,7 @@ params:
   curated_metadata_xlsx: "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_modification_after_Expert_discussion/Expert_Evaluation_summary_CBL.xlsx"
   phyloseq_rds: "~/Documents/Projects/Valpoly/20231015/base_with_tree.rds"
   out_dir: "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_modification_after_Expert_discussion"
+  final_dir: ""   # empty = <out_dir>/FINAL_CMI_figures_tables
   decontam_strategy: "consensus"
   decontam_threshold: 0.1
   min_reads_sample: 1
@@ -269,6 +270,56 @@ invisible(
     showWarnings = FALSE
   )
 )
+
+
+# ---- One folder for all FINAL figures and tables -------------------------
+# Every notebook copies its final CMI figures and tables here with
+# save_final(). Working, audit and source-data files stay in dir_tab/dir_fig.
+# Set params$final_dir to put the folder elsewhere.
+dir_final <- if (!is.null(params$final_dir) && nzchar(params$final_dir)) {
+  path.expand(params$final_dir)
+} else {
+  file.path(dir_out, "FINAL_CMI_figures_tables")
+}
+dir_final_main <- file.path(dir_final, "Main")
+dir_final_supp <- file.path(dir_final, "Supplementary")
+invisible(lapply(c(dir_final, dir_final_main, dir_final_supp),
+                 dir.create, recursive = TRUE, showWarnings = FALSE))
+
+# Copy finished output files into the final folder and log them in
+# MANIFEST.tsv (item, file, source notebook, source path, time).
+# `files` must already exist: call save_final() after ggsave()/gtsave().
+save_final <- function(files, item, where = c("Main", "Supplementary"),
+                       notebook = NA_character_) {
+  where <- match.arg(where)
+  missing <- files[!file.exists(files)]
+  if (length(missing)) {
+    stop("save_final(): file(s) not found:\n  ",
+         paste(missing, collapse = "\n  "))
+  }
+  dest_dir <- if (where == "Main") dir_final_main else dir_final_supp
+  dest <- file.path(dest_dir, basename(files))
+  ok <- file.copy(files, dest, overwrite = TRUE, copy.date = TRUE)
+  if (!all(ok)) stop("save_final(): copy failed for ", item)
+
+  manifest_path <- file.path(dir_final, "MANIFEST.tsv")
+  new_rows <- data.frame(
+    item = item, where = where, file = basename(files),
+    notebook = notebook, source = normalizePath(files),
+    copied = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+    stringsAsFactors = FALSE
+  )
+  old <- if (file.exists(manifest_path)) {
+    utils::read.delim(manifest_path, stringsAsFactors = FALSE)
+  } else {
+    new_rows[0, ]
+  }
+  # one row per final file: a re-run replaces that file's previous row
+  old <- old[!(old$where == where & old$file %in% new_rows$file), , drop = FALSE]
+  utils::write.table(rbind(old, new_rows), manifest_path, sep = "\t",
+                     row.names = FALSE, quote = FALSE)
+  invisible(dest)
+}
 
 ```
 
