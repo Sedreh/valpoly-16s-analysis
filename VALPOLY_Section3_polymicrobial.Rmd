@@ -890,10 +890,10 @@ poly_cmi_structure_summary
 
 
 
-metadata_file <- file.path(
+metadata_file <- prev_path(file.path(
   dir_cmi_source,
   "Valpoly_20231025_CBL_extended_curation.tsv"
-)
+))
 
 stopifnot(file.exists(metadata_file))
 
@@ -1107,10 +1107,10 @@ genus name. The code therefore writes a template for the observed genera and
 does not analyse these traits until the file has been reviewed.
 
 ```{r poly-cmi-traits}
-POLY_CMI_TRAIT_FILE <- file.path(
+POLY_CMI_TRAIT_FILE <- prev_path(file.path(
   dir_tab,
   "taxon_microbiology_traits_REVIEW.csv"
-)
+))
 
 poly_cmi_observed_genera <- poly_detections %>%
   dplyr::filter(

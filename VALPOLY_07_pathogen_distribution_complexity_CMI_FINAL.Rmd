@@ -20,10 +20,10 @@ if (length(missing_tx7_objects)) {
   )
 }
 
-SECTION6_BRIDGE <- file.path(
+SECTION6_BRIDGE <- prev_path(file.path(
   dir_tab,
   "VALPOLY_section6_taxa_clinical_bridge.rds"
-)
+))
 
 if (!file.exists(SECTION6_BRIDGE)) {
   stop(
@@ -164,10 +164,10 @@ tx_label_lookup <-
 tx_model_diagnostics <-
   tx7_bridge$tx_model_diagnostics
 
-COMPLEXITY_BRIDGE <- file.path(
+COMPLEXITY_BRIDGE <- prev_path(file.path(
   dir_tab,
   "VALPOLY_frozen_infection_complexity.rds"
-)
+))
 
 if (!file.exists(COMPLEXITY_BRIDGE)) {
   stop(
@@ -3353,10 +3353,10 @@ sample_epcr_16s_table <- sample_tbl %>%
 
 
 # Import finalized manual diagnostic classifications
-manual_review_file <- file.path(
+manual_review_file <- prev_path(file.path(
   dir_tab,
   "Table2_sample_level_diagnostic_calls_manual.tsv"
-)
+))
 
 stopifnot(file.exists(manual_review_file))
 

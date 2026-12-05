@@ -33,9 +33,18 @@ that is **not** tracked by git:
 `.gitignore` blocks data and output formats (`.tsv`, `.csv`, `.xlsx`, `.rds`, rendered `.html`/`.docx`/figures).
 Do not force-add them. If something sensitive is ever committed, deleting it in a later commit is not enough: it stays in the history.
 
+## Output folders: previous results are never overwritten
+
+- `out_dir` (YAML params of `VALPOLY_Section1_2.Rmd`) = the **previous** results folder. It is only read.
+- `new_out_dir` = the **new** results folder. Every table, figure, audit file and bridge `.rds` of a run is written here.
+  The notebook stops if `new_out_dir` is the previous folder or inside it.
+- `prev_path()` reads a file from the new folder if it exists, otherwise from the same place in the previous folder
+  (hand-curated inputs such as the manual Table 2 calls). Each such read is logged in `inputs_read_from_previous_results.tsv`.
+- `check_prev_untouched()` (end of notebook 06) stops if any file in the previous folder was added or changed during the run.
+
 ## Final figures and tables
 
-All final CMI figures and tables are copied into one folder, `FINAL_CMI_figures_tables/` inside `out_dir`
+All final CMI figures and tables are copied into one folder, `FINAL_CMI_figures_tables/` inside `new_out_dir`
 (subfolders `Main/` and `Supplementary/`, plus `MANIFEST.tsv` listing each file and the notebook that made it).
 To put it elsewhere, set `final_dir` in the YAML `params` of `VALPOLY_Section1_2.Rmd`.
 Notebooks register their outputs with `save_final()`; working, audit and source-data files stay in `tables/` and `figures/`.

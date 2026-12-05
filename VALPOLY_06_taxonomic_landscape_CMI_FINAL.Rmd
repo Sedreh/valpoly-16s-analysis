@@ -53,7 +53,7 @@ required_tx_objects <- c(
   "sample_depth",
   "dir_tab", "dir_fig",
   "dir_cmi_main", "dir_cmi_review", "dir_cmi_supp",
-  "save_final"
+  "save_final", "prev_path"
 )
 
 missing_tx_objects <- required_tx_objects[
@@ -177,10 +177,10 @@ TX_DISPLAY_OVERRIDE <- c(
 ```{r tx6-annotation-prevalence}
 
 
-tx_metadata_file <- file.path(
+tx_metadata_file <- prev_path(file.path(
   dir_cmi_source,
   "Valpoly_20231025_CBL_extended_curation.tsv"
-)
+))
 
 stopifnot(file.exists(tx_metadata_file))
 
@@ -3363,6 +3363,9 @@ save_final(
 )
 
 message("Section 6 final outputs copied to: ", dir_final)
+
+# Prove that nothing in the previous results folder was overwritten.
+if (exists("check_prev_untouched")) check_prev_untouched()
 ```
 
 

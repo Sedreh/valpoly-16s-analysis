@@ -387,7 +387,7 @@ reviewer_questions <- purrr::imap(
 
 # Load the validated specimen metadata from Section 1
 specimen_context <- readRDS(
-  file.path(dir_cmi_source, "specimen_context_136.rds")
+  prev_path(file.path(dir_cmi_source, "specimen_context_136.rds"))
 )
 
 stopifnot(
@@ -5181,10 +5181,10 @@ if (length(poly_exp_missing)) {
   )
 }
 
-POLY_EXP_BRIDGE_FILE <- file.path(
+POLY_EXP_BRIDGE_FILE <- prev_path(file.path(
   dir_tab,
   "polymicrobial_detection_bridge_for_experts.rds"
-)
+))
 
 if (!file.exists(POLY_EXP_BRIDGE_FILE)) {
   stop(
@@ -5723,10 +5723,10 @@ poly_exp_specimen_endpoints
 
 
 # FIGURE 3C — clinical relevance of incremental detections
-FIG3_BASE_FILE <- file.path(
+FIG3_BASE_FILE <- prev_path(file.path(
   dir_tab,
   "Figure3_polymicrobial_AB.rds"
-)
+))
 
 if (!file.exists(FIG3_BASE_FILE)) {
   stop(

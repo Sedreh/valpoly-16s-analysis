@@ -20,8 +20,11 @@ params:
   valpoly_tsv: "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Expert_evaluation/Valpoly_20231025.tsv"
   curated_metadata_xlsx: "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_modification_after_Expert_discussion/Expert_Evaluation_summary_CBL.xlsx"
   phyloseq_rds: "~/Documents/Projects/Valpoly/20231015/base_with_tree.rds"
+  # PREVIOUS results: read-only. Hand-curated inputs kept there are still read.
   out_dir: "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_modification_after_Expert_discussion"
-  final_dir: ""   # empty = <out_dir>/FINAL_CMI_figures_tables
+  # NEW results: every output of this run is written here, never into out_dir.
+  new_out_dir: "~/Documents/Projects/Valpoly/20260311_new_evaluation/Valpoly/Results_CMI_final_2026-12"
+  final_dir: ""   # empty = <new_out_dir>/FINAL_CMI_figures_tables
   decontam_strategy: "consensus"
   decontam_threshold: 0.1
   min_reads_sample: 1
@@ -199,7 +202,68 @@ suppressPackageStartupMessages({
 
 dir_in     <- path.expand(params$molis_dir)
 dir_expert <- path.expand(params$expert_dir)
-dir_out    <- path.expand(params$out_dir)
+# Previous results (read-only) and new results (all writes).
+dir_prev   <- path.expand(params$out_dir)
+dir_out    <- path.expand(params$new_out_dir)
+
+# Fail loudly rather than overwrite previous results.
+norm_dir <- function(x) {
+  x <- normalizePath(x, winslash = "/", mustWork = FALSE)
+  sub("/+$", "", x)
+}
+if (!nzchar(params$new_out_dir)) {
+  stop("Set params$new_out_dir: outputs must not go into the previous results folder.")
+}
+if (norm_dir(dir_out) == norm_dir(dir_prev) ||
+    startsWith(paste0(norm_dir(dir_out), "/"), paste0(norm_dir(dir_prev), "/"))) {
+  stop("new_out_dir (", dir_out, ") is the previous results folder or inside it (",
+       dir_prev, "). Choose a separate folder so previous results are never overwritten.")
+}
+
+# Read helper for files that may only exist in the previous results.
+# `path` is where the file lives in the NEW results. If it is there, it is used.
+# Otherwise the same relative path under the previous results is used (read
+# only) and logged in inputs_read_from_previous_results.tsv. If neither exists,
+# `path` is returned so that callers that create a template write to NEW.
+prev_path <- function(path) {
+  if (file.exists(path)) return(path)
+  rel <- sub(paste0("^", norm_dir(dir_out), "/"), "", norm_dir(path))
+  if (identical(rel, norm_dir(path))) return(path)   # not under dir_out
+  old <- file.path(dir_prev, rel)
+  if (!file.exists(old)) return(path)
+  message("Reading from PREVIOUS results (not yet regenerated in new folder): ", rel)
+  log_file <- file.path(dir_out, "inputs_read_from_previous_results.tsv")
+  utils::write.table(
+    data.frame(file = rel, read_from = old,
+               time = format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+    log_file, sep = "\t", row.names = FALSE, quote = FALSE,
+    append = file.exists(log_file), col.names = !file.exists(log_file)
+  )
+  old
+}
+
+# Snapshot of the previous results, to prove at the end that nothing in it
+# was changed or added by this run (catches writes this code does not see,
+# e.g. from sourced helper scripts).
+prev_snapshot <- local({
+  f <- list.files(dir_prev, recursive = TRUE, full.names = TRUE)
+  stats::setNames(as.numeric(file.info(f)$mtime), f)
+})
+check_prev_untouched <- function() {
+  f <- list.files(dir_prev, recursive = TRUE, full.names = TRUE)
+  now <- stats::setNames(as.numeric(file.info(f)$mtime), f)
+  added <- setdiff(names(now), names(prev_snapshot))
+  common <- intersect(names(now), names(prev_snapshot))
+  changed <- common[now[common] != prev_snapshot[common]]
+  if (length(added) || length(changed)) {
+    stop("Previous results were modified by this run:\n  ",
+         paste(c(paste("added:", added), paste("changed:", changed)),
+               collapse = "\n  "))
+  }
+  message("Previous results folder unchanged (", length(now), " files).")
+  invisible(TRUE)
+}
+
 dir_tab    <- file.path(dir_out, "tables")
 
 dir_fig    <- file.path(dir_out, "figures")
@@ -2331,10 +2395,10 @@ valpoly_extended %>%
 ```{r integrate-additional-71-metadata}
 
 # 1. Input
-additional_metadata_file <- file.path(
+additional_metadata_file <- prev_path(file.path(
   dir_out,
   "missing_from_expert_completed_71.xlsx"
-)
+))
 
 stopifnot(file.exists(additional_metadata_file))
 
@@ -5682,10 +5746,10 @@ fig_cells <- fig_cells %>%
 
 # B. Final expert Q1 adjudication
 
-FIG1_Q1_BRIDGE <- file.path(
+FIG1_Q1_BRIDGE <- prev_path(file.path(
   dir_tab,
   "VALPOLY_final_Q1_taxon_bridge.rds"
-)
+))
 
 if (!file.exists(FIG1_Q1_BRIDGE)) {
 
@@ -7718,10 +7782,10 @@ stopifnot(
 )
 
 # MANUAL AUDIT OF ePCR-vs-16S SPECIMEN CLASSIFICATION
-manual_call_file <- file.path(
+manual_call_file <- prev_path(file.path(
   dir_fig,
   "TableS_sample_level_ePCR_vs_16S_taxa.xlsx"
-)
+))
 
 manual_calls <- readxl::read_excel(
   manual_call_file
@@ -8596,10 +8660,10 @@ gt::gtsave(
 # One manual call per specimen.
 ```{r}
 # 1. Read manually reviewed specimen-level calls
-manual_call_file <- file.path(
+manual_call_file <- prev_path(file.path(
   dir_fig,
   "TableS_sample_level_ePCR_vs_16S_taxa.xlsx"
-)
+))
 
 manual_calls <- readxl::read_excel(
   manual_call_file
