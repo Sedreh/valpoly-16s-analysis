@@ -20,6 +20,7 @@ local_identifiers.R
 
 # ---- Rendered outputs and results ----
 Results*/
+FINAL_CMI_figures_tables/
 results/
 output/
 outputs/

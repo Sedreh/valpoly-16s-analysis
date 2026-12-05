@@ -33,6 +33,13 @@ that is **not** tracked by git:
 `.gitignore` blocks data and output formats (`.tsv`, `.csv`, `.xlsx`, `.rds`, rendered `.html`/`.docx`/figures).
 Do not force-add them. If something sensitive is ever committed, deleting it in a later commit is not enough: it stays in the history.
 
+## Final figures and tables
+
+All final CMI figures and tables are copied into one folder, `FINAL_CMI_figures_tables/` inside `out_dir`
+(subfolders `Main/` and `Supplementary/`, plus `MANIFEST.tsv` listing each file and the notebook that made it).
+To put it elsewhere, set `final_dir` in the YAML `params` of `VALPOLY_Section1_2.Rmd`.
+Notebooks register their outputs with `save_final()`; working, audit and source-data files stay in `tables/` and `figures/`.
+
 ## Version workflow
 
 - `v1.0-baseline` is the first version of the code as received (identifiers removed). It never changes.
