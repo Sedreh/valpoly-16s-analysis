@@ -4131,13 +4131,14 @@ patient_crosswalk <- molis_inventory %>%
     Patient
   )
 
-# Manual patient mapping for the specimen absent from MOLIS.
-# Identifiers come from the local, untracked identifier file.
-if (!exists("VALPOLY_ID")) source(Sys.getenv("VALPOLY_LOCAL_IDS", "~/Documents/Projects/Valpoly/valpoly_local_identifiers.R"), local = knitr::knit_global())  # not in git
+# Manual patient mapping for the specimen absent from MOLIS (PolyM_WR_7664).
+# The accession is looked up from the study SampleID; the patient key is a
+# study placeholder, not a patient identifier.
+specimen_a_accession <- accession_for_sample("PolyM_WR_7664")
 
 manual_patient_crosswalk <- tibble::tibble(
-  sample_label_key = patient_sample_key(VALPOLY_ID$specimen_a),
-  Patient = VALPOLY_ID$patient_a,
+  sample_label_key = patient_sample_key(specimen_a_accession),
+  Patient = "manual_patient_PolyM_WR_7664",
   Sex = "Male",
   mapping_source = "Manual clinical-record verification"
 )
@@ -5090,7 +5091,7 @@ names(sample_impact)
 patient_check <- patient_crosswalk %>%
   dplyr::filter(
     sample_label_key ==
-      patient_sample_key(VALPOLY_ID$specimen_a)
+      patient_sample_key(specimen_a_accession)
   )
 
 stopifnot(
@@ -5104,9 +5105,8 @@ cat("Patient mapping verified structurally.\n")
 
 # Check the unmapped specimen in all available metadata sources
 # Audit: PolyM_WR_7664 — specimen missing from MOLIS crosswalk
-# Known specimen accession from expert evaluation
-if (!exists("VALPOLY_ID")) source(Sys.getenv("VALPOLY_LOCAL_IDS", "~/Documents/Projects/Valpoly/valpoly_local_identifiers.R"), local = knitr::knit_global())  # not in git
-target_sample <- VALPOLY_ID$specimen_a
+# Specimen accession looked up from the study SampleID
+target_sample <- accession_for_sample("PolyM_WR_7664")
 target_sample_id <- "PollyMWR_7664"
 
 # 1. Check original VALPOLY sequencing metadata
