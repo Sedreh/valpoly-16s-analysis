@@ -51,7 +51,8 @@ required_tx_objects <- c(
   "prop_ci", "dir_cmi_source",
   "strip_db_suffix", "clean_epithet",
   "sample_depth",
-  "dir_tab", "dir_fig"
+  "dir_tab", "dir_fig",
+  "dir_cmi_main", "dir_cmi_review", "dir_cmi_supp"
 )
 
 missing_tx_objects <- required_tx_objects[
@@ -1041,8 +1042,17 @@ readr::write_tsv(
 ## 6.3 Taxon-specific clinical interpretation
 
 ```{r tx6-pathogen-fraction}
-tx_path <- tx_exp %>%
-  dplyr::filter(n_raw_matches == 1) %>%
+# Analysis set for 6.3, 6.4 and Table S5 (changed 2026-12):
+# all resolved Q1 evaluations with a documented abundance link
+# (exact taxonomy-suffix match OR one of the six audited recoveries).
+# This is the same 385-row set used by the Section 8 models, so the
+# abundance ORs and context models describe the same evaluations.
+# The original strict set (n_raw_matches == 1) is kept as a sensitivity
+# analysis in 6.4.
+tx_exp_linked <- tx_exp_model %>%
+  dplyr::filter(dplyr::coalesce(abundance_linked, FALSE))
+
+tx_path <- tx_exp_linked %>%
   dplyr::group_by(Taxon_16S) %>%
   dplyr::summarise(
     n_occ = dplyr::n(),
@@ -1089,6 +1099,11 @@ tx_path <- tx_path %>%
   dplyr::left_join(
     tx_label_lookup,
     by = "Taxon_16S"
+  ) %>%
+  dplyr::mutate(
+    # Genus-level labels created by the audited recovery (e.g. "Pasteurella sp.")
+    # may not exist in the detection lookup; fall back to the label itself.
+    Taxon_display = dplyr::coalesce(Taxon_display, Taxon_16S)
   )
 
 
@@ -1201,9 +1216,8 @@ cluster_boot_pathogen_ci <- function(dat, B = 5000L) {
 
 set.seed(20260921)
 
-tx_path_cluster <- tx_exp %>%
+tx_path_cluster <- tx_exp_linked %>%
   dplyr::filter(
-    n_raw_matches == 1,
     Verdict_lab %in% c(
       "Pathogen",
       "Contaminant"
@@ -1222,18 +1236,21 @@ tx_path <- tx_path %>%
     by = "Taxon_16S"
   ) %>%
   dplyr::mutate(
-    # use patient-cluster CI when estimable;
-    # otherwise retain the exact occurrence-level interval
+    # Reported 95% CI = the wider of the exact Clopper-Pearson interval
+    # and the patient-cluster percentile bootstrap, bound by bound.
+    # The bootstrap alone collapses to a zero-width interval when all
+    # resolved evaluations of a taxon share one verdict (e.g. 20/20 gives
+    # 100-100), which understates uncertainty; the exact interval alone
+    # ignores repeated specimens from one patient.
     path_lo_plot =
-      dplyr::coalesce(
-        path_lo_cluster,
-        path_lo
-      ),
+      pmin(path_lo_cluster, path_lo, na.rm = TRUE),
     path_hi_plot =
-      dplyr::coalesce(
-        path_hi_cluster,
-        path_hi
-      )
+      pmax(path_hi_cluster, path_hi, na.rm = TRUE),
+    path_ci_method = dplyr::case_when(
+      is.na(path_lo) ~ NA_character_,
+      is.na(path_lo_cluster) ~ "exact",
+      TRUE ~ "wider of exact and patient-cluster bootstrap"
+    )
   )
 ```
 
@@ -1250,9 +1267,8 @@ if (!requireNamespace("lme4", quietly = TRUE)) {
   stop("Install package `lme4` before running Section 6 abundance models.")
 }
 
-tx_model_dat <- tx_exp %>%
+tx_model_dat <- tx_exp_linked %>%
   dplyr::filter(
-    n_raw_matches == 1,
     Verdict_lab %in% c("Pathogen", "Contaminant"),
     is.finite(rel_ab_pct),
     is.finite(reads)
@@ -1551,6 +1567,67 @@ tx_within_between_or
 tx_model_diagnostics
 
 
+# Additional sensitivity analyses (added 2026-12). Reported, never used to
+# stop the notebook: a singular fit here is itself informative (for example,
+# little patient-level variance beyond the specimen level).
+
+# (a) Strict linkage only: exact taxonomy-suffix matches, without the six
+#     audited abundance recoveries.
+tx_model_dat_strict <- tx_model_dat %>%
+  dplyr::filter(n_raw_matches == 1L)
+
+tx_model_rel_strict <- lme4::glmer(
+  is_pathogen ~ log10_rel + (1 | SampleID) + (1 | taxon_unit),
+  data = tx_model_dat_strict,
+  family = stats::binomial,
+  control = tx_ctrl
+)
+
+# (b) Patient clustering: 269 specimens come from 197 patients, so add a
+#     patient random intercept (specimens nested in patients).
+tx_model_rel_patient <- lme4::glmer(
+  is_pathogen ~ log10_rel +
+    (1 | patient_key) + (1 | SampleID) + (1 | taxon_unit),
+  data = tx_model_dat,
+  family = stats::binomial,
+  control = tx_ctrl
+)
+
+# (c) Variance partition of the primary model on the latent (logit) scale.
+#     Answers: how much of the between-evaluation variation in the verdict
+#     is explained by taxon identity versus the specimen?
+tx_vc_rel <- as.data.frame(lme4::VarCorr(tx_model_rel))
+tx_var_taxon <- tx_vc_rel$vcov[tx_vc_rel$grp == "taxon_unit"][1]
+tx_var_specimen <- tx_vc_rel$vcov[tx_vc_rel$grp == "SampleID"][1]
+tx_var_resid <- pi^2 / 3
+
+tx_variance_partition <- tibble::tibble(
+  Component = c("Taxon identity", "Specimen", "Residual (logistic)"),
+  Variance = c(tx_var_taxon, tx_var_specimen, tx_var_resid)
+) %>%
+  dplyr::mutate(
+    Share_pct = 100 * Variance / sum(Variance)
+  )
+
+tx_abundance_extra_sens <- dplyr::bind_rows(
+  tx_extract_or(
+    tx_model_rel_strict,
+    "log10_rel",
+    "Relative abundance, strict linkage only (10-fold increase)"
+  ) %>%
+    dplyr::mutate(n_obs = stats::nobs(tx_model_rel_strict)),
+  tx_extract_or(
+    tx_model_rel_patient,
+    "log10_rel",
+    "Relative abundance, + patient random intercept (10-fold increase)"
+  ) %>%
+    dplyr::mutate(n_obs = stats::nobs(tx_model_rel_patient))
+)
+
+tx_abundance_extra_sens
+tx_variance_partition
+
+
 
 primary_model_check <- tx_model_diagnostics %>%
   dplyr::filter(
@@ -1582,6 +1659,12 @@ writexl::write_xlsx(
 
     within_between_sensitivity =
       tx_within_between_or,
+
+    strict_and_patient_sensitivity =
+      tx_abundance_extra_sens,
+
+    variance_partition =
+      tx_variance_partition,
 
     model_diagnostics =
       tx_model_diagnostics,
@@ -1752,22 +1835,25 @@ Table4_submission_df <- tx_table4_base %>%
     `Median raw reads`
   )
 
+TX_TABLE4_NOTE <- paste0(
+  "Detection prevalence uses clinical specimens with retained 16S reads as ",
+  "the denominator. Pathogen and contaminant proportions use resolved Q1 ",
+  "verdicts (majority of three infectious-disease specialists, at least two ",
+  "concordant informative ratings) that could be linked to the corresponding ",
+  "16S detection; unresolved evaluations are reported separately. For taxa with ",
+  "at least three resolved evaluations, the 95% CI is the wider of the exact ",
+  "Clopper-Pearson interval and a patient-cluster bootstrap interval. Estimates ",
+  "are not displayed for taxa with fewer than three resolved evaluations. ",
+  "Frequencies describe this diagnostically enriched study series and are not ",
+  "population prevalence estimates."
+)
+
 Table4_notes <- tibble::tibble(
   Item = c("Title", "Notes"),
   Text = c(
     "Table 4. Taxa detected by 16S rRNA gene sequencing and their clinical adjudication",
 
-    paste0(
-      "Detection prevalence uses clinical specimens with retained 16S reads as ",
-      "the denominator. Pathogen and contaminant proportions use resolved Q1 ",
-      "adjudications. For taxa with at least three resolved evaluations, 95% ",
-      "confidence intervals account for patient-level clustering by bootstrap ",
-      "where estimable. Unresolved evaluations are reported separately and were ",
-      "additionally evaluated using extreme-case sensitivity bounds. Estimates ",
-      "are not displayed for taxa with fewer than three resolved evaluations. ",
-      "Frequencies describe this diagnostically enriched study series and are not ",
-      "population prevalence estimates."
-    )
+    TX_TABLE4_NOTE
   )
 )
 
@@ -1821,18 +1907,7 @@ Table4_taxa <- tx_table4_base %>%
   ) %>%
 
   gt::tab_source_note(
-    gt::md(
-      paste0(
-        "Detection prevalence uses clinical specimens with retained 16S reads as denominator. ",
-        "Pathogen and contaminant proportions use resolved Q1 adjudications. ",
-        "For taxa with at least three resolved evaluations, 95% intervals account for ",
-        "patient-level clustering by bootstrap where estimable. ",
-        "Unresolved evaluations are reported separately and were additionally evaluated ",
-        "using extreme-case sensitivity bounds. Estimates are not displayed for taxa with ",
-        "fewer than three resolved evaluations. Frequencies describe this diagnostically ",
-        "enriched study series and are not population prevalence estimates."
-      )
-    )
+    gt::md(TX_TABLE4_NOTE)
   ) %>%
 
   gt::tab_options(
@@ -2025,12 +2100,11 @@ s5_adj <- tx_path %>%
 
 
 # Median relative abundance stratified by final Q1 verdict
-# Only uniquely linked taxon-occurrence evaluations are used,
+# Only abundance-linked taxon-occurrence evaluations are used,
 # because abundance is defined on the corresponding 16S detection.
-s5_abundance <- tx_exp %>%
+s5_abundance <- tx_exp_linked %>%
 
   dplyr::filter(
-    n_raw_matches == 1,
     Verdict_lab %in%
       c(
         "Pathogen",
@@ -2216,8 +2290,8 @@ TableS5 <- TableS5_df %>%
       paste0(
   "Detection prevalence is calculated among clinical specimens with retained ",
   "16S reads. Pathogen and contaminant percentages use resolved Q1 evaluations ",
-  "that could be uniquely linked to the corresponding 16S detection as denominators. ",
-  "Median relative abundance is calculated separately among uniquely linked ",
+  "that could be linked to the corresponding 16S detection as denominators. ",
+  "Median relative abundance is calculated separately among linked ",
   "detections adjudicated as pathogen or contaminant; '—' indicates that no observation was available ",
   "for that verdict."
 )
@@ -2367,9 +2441,10 @@ fig5a_group_lab <- tx_denom %>%
     group_code %in% tx_clinical_groups
   ) %>%
   dplyr::mutate(
+    # Publication legend: clinical group names, not internal codes
     lab = sprintf(
       "%s (n=%d)",
-      group_code,
+      group_label,
       N_specimens
     )
   ) %>%
@@ -2577,7 +2652,7 @@ p5b <- ggplot2::ggplot(
     title =
       "Taxon-specific clinical interpretation",
     subtitle =
-      "95% patient-cluster bootstrap CIs where estimable"
+      "95% CI: wider of exact and patient-cluster bootstrap"
   ) +
 
   tx_theme() +
@@ -2721,8 +2796,9 @@ ggplot2::ggsave(
     "Figure5_taxonomic_landscape.png"
   ),
   Figure5_taxa,
-  width = 260,
-  height = 200,
+  # Same geometry as the PDF so both files have identical layout
+  width = 190,
+  height = 165,
   units = "mm",
   dpi = 600,
   bg = "white"
@@ -2789,6 +2865,11 @@ stopifnot(
     tx_prev$n_specimens <= tx_prev$N_specimens
   ),
 
+  # Same analysis set as the Section 8 models (q1_8: 385 rows, 269/116)
+  nrow(tx_model_dat) == 385L,
+  sum(tx_model_dat$is_pathogen == 1L) == 269L,
+  sum(tx_model_dat$is_pathogen == 0L) == 116L,
+
   all(
     tx_model_diagnostics$converged
   ),
@@ -2818,6 +2899,9 @@ saveRDS(
   list(
     tx_exp = tx_exp,
     tx_exp_model = tx_exp_model,
+    tx_exp_linked = tx_exp_linked,
+    tx_abundance_extra_sens = tx_abundance_extra_sens,
+    tx_variance_partition = tx_variance_partition,
     # tx_sample_meta = tx_sample_meta,
     # tx_det_display = tx_det_display,
     tx_sample_meta = tx_sample_meta,
@@ -2856,7 +2940,7 @@ message("Section 6 bridge written to: ", SECTION6_BRIDGE)
 
 # Publication tables — Section 6
 
-```{r}
+```{r tx6-publication-tables}
 
 # PNGs are useful for review / manuscript assembly.
 # Keep the XLSX/source-data exports as the reproducible originals.
@@ -2866,25 +2950,9 @@ if (!requireNamespace("gt", quietly = TRUE)) {
 }
 
 
-# MAIN TABLE 4
-# Taxonomic landscape + clinical adjudication
-Table4_taxa
-
-gt::gtsave(
-  Table4_taxa,
-  filename = "Table4_taxonomic_landscape.png",
-  path = dir_fig,
-  zoom = 2.5,
-  expand = 8
-)
-
-
-# Optional PDF version — useful for manuscript assembly
-gt::gtsave(
-  Table4_taxa,
-  filename = "Table4_taxonomic_landscape.pdf",
-  path = dir_fig
-)
+# MAIN TABLE 4 is exported once, in chunk tx6-table4
+# (Table4_taxa_clinical_adjudication.*). The duplicate export under a
+# second file name was removed to avoid two different "Table 4" files.
 
 
 # SUPPLEMENTARY TABLE S4A
@@ -3116,18 +3184,33 @@ gt::gtsave(
 
 ```
 
-```{r}
-tx_label_lookup %>%
-  dplyr::count(
-    Taxon_display,
-    name = "n_internal_taxa"
-  ) %>%
-  dplyr::filter(
-    n_internal_taxa > 1
+```{r tx6-display-label-audit}
+# Audit: one publication label must not stand for more than one internal
+# taxon. If it does, Table 4 and Figure 5 show two rows with the same name.
+# Resolve by editing TX_DISPLAY_OVERRIDE or by merging the taxa upstream.
+tx_display_collisions <- tx_label_lookup %>%
+  dplyr::group_by(Taxon_display) %>%
+  dplyr::filter(dplyr::n_distinct(Taxon_16S) > 1) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(Taxon_display, Taxon_16S)
+
+readr::write_tsv(
+  tx_display_collisions,
+  file.path(dir_tab, "audit_section6_display_label_collisions.tsv")
+)
+
+if (nrow(tx_display_collisions)) {
+  warning(
+    "Section 6: ", dplyr::n_distinct(tx_display_collisions$Taxon_display),
+    " publication label(s) map to more than one internal taxon. ",
+    "See audit_section6_display_label_collisions.tsv before freezing."
   )
+}
+
+tx_display_collisions
 ```
 
-```{r}
+```{r tx6-results-summary}
 cat("\n===== DENOMINATORS =====\n")
 
 print(
@@ -3242,10 +3325,7 @@ print(
 ```
 
 
-What this notebook already answers well
-It correctly keeps two different denominators separate:
-- detection prevalence = specimens with a taxon / specimens with retained 16S reads;
-- pathogen fraction = pathogen calls / resolved expert Q1 evaluations. 
-The mixed models appropriately account for specimen and taxon clustering using crossed random effects, and the depth-adjusted read-count model is already there
-
-
+```{r tx6-session-info}
+# Reproducibility record for the frozen version
+sessionInfo()
+```
