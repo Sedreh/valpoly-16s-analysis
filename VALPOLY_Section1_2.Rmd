@@ -1625,6 +1625,18 @@ type_col <- pick_col(
 
 
 # Build canonical VALPOLY cohort
+# Look up a specimen's laboratory accession (sample_label) from its study
+# SampleID, so no accession number has to be written in the code.
+accession_for_sample <- function(sample_id) {
+  acc <- unique(as.character(df_valpoly$sample_label[df_valpoly$Sample == sample_id]))
+  acc <- acc[!is.na(acc) & nzchar(acc)]
+  if (length(acc) != 1L) {
+    stop("accession_for_sample(): expected one accession for ", sample_id,
+         ", found ", length(acc))
+  }
+  acc
+}
+
 df_valpoly <- tsv_raw %>%
 
   dplyr::filter(
@@ -7530,14 +7542,16 @@ cat(
   nrow(df_compare),
   "\n"
 )
-if (!exists("VALPOLY_ID")) source(Sys.getenv("VALPOLY_LOCAL_IDS", "~/Documents/Projects/Valpoly/valpoly_local_identifiers.R"), local = knitr::knit_global())  # not in git, see README
+# Specimen accession looked up from the study SampleID (no identifier file).
+specimen_a_accession <- accession_for_sample("PolyM_WR_7664")
 purrr::imap(
   experts,
   function(df, reviewer) {
 
     df %>%
       dplyr::filter(
-        sample_label == VALPOLY_ID$specimen_a,
+        patient_sample_key(sample_label) ==
+          patient_sample_key(specimen_a_accession),
         stringr::str_detect(
           Taxon,
           "Escherichia"

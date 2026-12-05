@@ -15,8 +15,6 @@ Expert_evaluation/
 *.fastq
 *.fastq.gz
 *.fq.gz
-valpoly_local_identifiers.R
-local_identifiers.R
 
 # ---- Rendered outputs and results ----
 Results*/

@@ -23,12 +23,8 @@ Later notebooks reuse objects created by earlier ones (for example `dir_tab`, `d
 ## Data and identifiers
 
 Input data stay on institutional storage. Paths are set in each notebook's `params` / path variables and point to local folders.
-A few debugging and crosswalk chunks need specimen accession numbers and a patient identifier. These are read from a local file
-that is **not** tracked by git:
-
-1. Copy `valpoly_local_identifiers.example.R` to `~/Documents/Projects/Valpoly/valpoly_local_identifiers.R`
-   (or set the environment variable `VALPOLY_LOCAL_IDS` to another location).
-2. Fill in the real values.
+No identifier file is used. Where a chunk needs a specimen's laboratory accession, it looks it up from the study
+SampleID with `accession_for_sample()` (defined in `VALPOLY_Section1_2.Rmd`), so no accession number or patient name is written in the code.
 
 `.gitignore` blocks data and output formats (`.tsv`, `.csv`, `.xlsx`, `.rds`, rendered `.html`/`.docx`/figures).
 Do not force-add them. If something sensitive is ever committed, deleting it in a later commit is not enough: it stays in the history.
