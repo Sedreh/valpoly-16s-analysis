@@ -264,6 +264,36 @@ check_prev_untouched <- function() {
   invisible(TRUE)
 }
 
+# Hand-curated inputs (manual Table 2 calls, 71-specimen metadata, reviewed
+# trait list) ALWAYS come from the previous results folder, never from the new
+# folder: a file of the same name in the new folder may be an automatic export
+# without the curated columns. `rel_path` is relative to the previous folder.
+# `required_cols` (optional) are checked for .xlsx/.csv/.tsv files.
+curated_input <- function(rel_path, required_cols = NULL, sheet = NULL) {
+  path <- file.path(dir_prev, rel_path)
+  if (!file.exists(path)) {
+    stop("Hand-curated input not found in the previous results folder: ", path)
+  }
+  if (length(required_cols)) {
+    cols <- switch(
+      tolower(tools::file_ext(path)),
+      xlsx = names(readxl::read_excel(path, sheet = sheet, n_max = 0)),
+      xls  = names(readxl::read_excel(path, sheet = sheet, n_max = 0)),
+      csv  = names(readr::read_csv(path, n_max = 0, show_col_types = FALSE)),
+      tsv  = names(readr::read_tsv(path, n_max = 0, show_col_types = FALSE)),
+      stop("curated_input(): cannot check columns of ", path)
+    )
+    missing <- setdiff(required_cols, cols)
+    if (length(missing)) {
+      stop("Hand-curated input ", path, " lacks column(s): ",
+           paste(missing, collapse = ", "),
+           ". Columns present: ", paste(cols, collapse = ", "))
+    }
+  }
+  message("Hand-curated input (previous results, read-only): ", rel_path)
+  path
+}
+
 dir_tab    <- file.path(dir_out, "tables")
 
 dir_fig    <- file.path(dir_out, "figures")
@@ -2407,10 +2437,9 @@ valpoly_extended %>%
 ```{r integrate-additional-71-metadata}
 
 # 1. Input
-additional_metadata_file <- prev_path(file.path(
-  dir_out,
+additional_metadata_file <- curated_input(
   "missing_from_expert_completed_71.xlsx"
-))
+)
 
 stopifnot(file.exists(additional_metadata_file))
 
@@ -7797,10 +7826,10 @@ stopifnot(
 )
 
 # MANUAL AUDIT OF ePCR-vs-16S SPECIMEN CLASSIFICATION
-manual_call_file <- prev_path(file.path(
-  dir_fig,
-  "TableS_sample_level_ePCR_vs_16S_taxa.xlsx"
-))
+manual_call_file <- curated_input(
+  file.path("figures", "TableS_sample_level_ePCR_vs_16S_taxa.xlsx"),
+  required_cols = c("Sample", "manual_call")
+)
 
 manual_calls <- readxl::read_excel(
   manual_call_file
@@ -8675,10 +8704,10 @@ gt::gtsave(
 # One manual call per specimen.
 ```{r}
 # 1. Read manually reviewed specimen-level calls
-manual_call_file <- prev_path(file.path(
-  dir_fig,
-  "TableS_sample_level_ePCR_vs_16S_taxa.xlsx"
-))
+manual_call_file <- curated_input(
+  file.path("figures", "TableS_sample_level_ePCR_vs_16S_taxa.xlsx"),
+  required_cols = c("Sample", "manual_call")
+)
 
 manual_calls <- readxl::read_excel(
   manual_call_file
