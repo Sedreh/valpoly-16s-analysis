@@ -4140,6 +4140,1145 @@ cat(
 ```
 
 
+# 8.10–8.14 Extension models (added 2026-12-06, exploratory, not part of the frozen analysis)
+
+**Why these sections exist.** The frozen classifier (Section 8.6) did not beat calling every detection a pathogen on accuracy (68.8% vs 69.9%), relative abundance received zero weight, and 61 of 65 "contaminant" calls in the 71 unreviewed specimens were genera pooled as `Other_genus`. Three changes were proposed:
+
+1. **Contamination-specific features** (8.10): reads of the same genus in the technical negative controls (NEC + NLC) of the same sequencing run, absolute reads, specimen depth, number of taxa in the specimen, and specimen material / anatomical site.
+2. **Genus × specimen-type partial pooling** (8.11): a mixed model with random effects for genus and genus × specimen material, so rare genera are shrunk towards the average rather than lumped into one `Other_genus` level.
+3. **Vote-share labels** (8.12): the three ID specialists' votes used as a probability label (for example 2 of 3 = 0.67) rather than a forced majority verdict. This also lets the 114 unresolved evaluations contribute.
+
+**Rules kept from the frozen analysis.** Same 385 linked, resolved Q1 evaluations for every comparison; same patient-grouped outer folds (`outer_id8`); penalty tuned in patient-grouped inner folds; vocabulary and scaling learned from the training fold only; `lambda.min` as in Section 8.6, so the frozen model (`cv_pred8`) is the paired reference. No random forest or boosting: with 385 labels and 93 patients they would mostly add variance.
+
+**How to read the results.** Every model here is a new look at the same 385 labels. Treat any improvement as hypothesis-generating; the frozen Section 8.6–8.9 results remain the reported primary analysis. Bootstrap intervals resample patients over fixed out-of-fold predictions and do not include refitting uncertainty. The outcome is still the expert Q1 verdict, not confirmed infection.
+
+**Not run by the author of this code.** These chunks were written without access to the data and have not been executed. Every input is checked with an explicit `stop()` message.
+
+## 8.10A Setup, helpers and required objects
+
+```{r s8x-setup}
+required_x8 <- c(
+  "q1_ml", "q1_8_all", "outer_id8", "assign_group_folds8", "cv_pred8",
+  "clinical_annotated8", "detections", "ps", "meta_all", "CONTROL_GROUPS",
+  "expert_q1", "strip_db_suffix", "pick_col", "out8", "ctx8_auc"
+)
+absent_x8 <- required_x8[!vapply(required_x8, exists, logical(1), inherits = TRUE)]
+if (length(absent_x8)) {
+  stop("Sections 8.10–8.14 need these objects from Sections 1–8.9 in the same session: ",
+       paste(absent_x8, collapse = ", "))
+}
+for (pkg in c("phyloseq", "glmnet", "lme4", "Matrix", "patchwork", "scales")) {
+  if (!requireNamespace(pkg, quietly = TRUE)) stop("Install package: ", pkg)
+}
+HAS_DECONTAM_X8 <- requireNamespace("decontam", quietly = TRUE)
+
+# All outputs go to a new subfolder of the Section 8 results folder.
+out8x <- file.path(out8, "extensions_2026-12")
+dir_fig8x <- file.path(out8x, "figures")
+dir.create(dir_fig8x, recursive = TRUE, showWarnings = FALSE)
+
+stopifnot(nrow(q1_ml) == 385L, length(outer_id8) == 385L,
+          !anyDuplicated(q1_ml$ExpertRow),
+          nrow(cv_pred8) == 385L,
+          setequal(cv_pred8$ExpertRow, q1_ml$ExpertRow))
+
+# Probability scores used for every model in 8.10–8.13.
+clip_x8 <- function(p) pmin(pmax(p, 1e-6), 1 - 1e-6)
+score_x8 <- function(y, p) {
+  p <- clip_x8(p)
+  lp <- stats::qlogis(p)
+  cal_slope <- tryCatch(
+    unname(stats::coef(stats::glm(y ~ lp, family = stats::binomial()))[2]),
+    error = function(e) NA_real_)
+  cal_int <- tryCatch(
+    unname(stats::coef(stats::glm(y ~ 1 + offset(lp), family = stats::binomial()))[1]),
+    error = function(e) NA_real_)
+  tibble::tibble(
+    n = length(y),
+    AUROC = ctx8_auc(y, p),
+    Brier = mean((p - y)^2),
+    LogLoss = -mean(y * log(p) + (1 - y) * log1p(-p)),
+    Accuracy = mean(as.integer(p >= 0.5) == y),
+    Sensitivity = mean(p[y == 1] >= 0.5),
+    Specificity = mean(p[y == 0] < 0.5),
+    Calibration_intercept = cal_int,
+    Calibration_slope = cal_slope
+  )
+}
+
+# Patient-cluster bootstrap of a paired difference in Brier and AUROC
+# between two fixed sets of out-of-fold predictions on the same rows.
+boot_delta_x8 <- function(y, p_new, p_ref, patient, B = 1000L, seed = 20261206L) {
+  set.seed(seed)
+  pts <- unique(patient)
+  idx_by_pt <- split(seq_along(patient), patient)
+  out <- vapply(seq_len(B), function(b) {
+    ix <- unlist(idx_by_pt[sample(pts, length(pts), replace = TRUE)], use.names = FALSE)
+    c(dBrier = mean((p_new[ix] - y[ix])^2) - mean((p_ref[ix] - y[ix])^2),
+      dAUROC = ctx8_auc(y[ix], p_new[ix]) - ctx8_auc(y[ix], p_ref[ix]))
+  }, numeric(2))
+  tibble::tibble(
+    dBrier_low = stats::quantile(out["dBrier", ], .025, na.rm = TRUE),
+    dBrier_high = stats::quantile(out["dBrier", ], .975, na.rm = TRUE),
+    dAUROC_low = stats::quantile(out["dAUROC", ], .025, na.rm = TRUE),
+    dAUROC_high = stats::quantile(out["dAUROC", ], .975, na.rm = TRUE)
+  )
+}
+
+# Same grouping rules as Section 8.4, applied to any table with
+# Sample_site and Sample_category columns.
+context_groups_x8 <- function(d) {
+  d %>% dplyr::mutate(
+    site_x = dplyr::case_when(
+      Sample_site %in% c("Bone & Joint", "Respiratory", "Head & Neck") ~ Sample_site,
+      Sample_site %in% c("Unknown", "Not classified", "") | is.na(Sample_site) ~ "Unknown site",
+      TRUE ~ "Other named site"
+    ),
+    category_x = dplyr::case_when(
+      Sample_category %in% c("Fluid", "Tissue", "Abscess", "Implant") ~ Sample_category,
+      TRUE ~ "Other material"
+    )
+  )
+}
+```
+
+## 8.10B Contamination features from the negative controls
+
+For each genus and sequencing run: the share of the run's negative controls (NEC + NLC) in which the genus has at least one read, and its highest read count in those controls. If the metadata has no run column, all controls are pooled and the table says so. Specimen-level features: total retained reads (`depth_16S`) and number of detected taxa. Detection-level: absolute reads and relative abundance. If the `decontam` package is installed, its prevalence score (genus level, by run) is added; low scores mean "looks like a contaminant". None of these features uses the expert labels, so computing them on all specimens does not leak outcome information.
+
+```{r s8x-contamination-features}
+# Genus × sample read matrix from the same phyloseq object as Section 5.
+otu_x8 <- as(phyloseq::otu_table(ps), "matrix")
+if (!phyloseq::taxa_are_rows(ps)) otu_x8 <- t(otu_x8)
+storage.mode(otu_x8) <- "numeric"
+tax_x8 <- as.data.frame(as(phyloseq::tax_table(ps), "matrix"), stringsAsFactors = FALSE)
+if (!"Genus" %in% names(tax_x8)) stop("tax_table(ps) has no Genus column.")
+genus_of_asv_x8 <- strip_db_suffix(tax_x8[rownames(otu_x8), "Genus"])
+genus_of_asv_x8[is.na(genus_of_asv_x8) | !nzchar(trimws(genus_of_asv_x8))] <- "Unclassified"
+genus_mat_x8 <- rowsum(otu_x8, group = genus_of_asv_x8)   # genus × sample
+
+meta_x8 <- meta_all %>%
+  dplyr::mutate(SampleID = as.character(SampleID), group_code = as.character(group_code))
+ctrl_ids_x8 <- intersect(meta_x8$SampleID[meta_x8$group_code %in% CONTROL_GROUPS],
+                         colnames(genus_mat_x8))
+if (!length(ctrl_ids_x8)) stop("No negative controls (CONTROL_GROUPS) found in ps.")
+
+run_col_x8 <- pick_col(meta_x8, c("seq_run", "run", "Run", "sequencing_run"), required = FALSE)
+if (is.na(run_col_x8)) {
+  warning("No sequencing-run column in meta_all: control features pool all runs.")
+  run_of_x8 <- stats::setNames(rep("single_run", nrow(meta_x8)), meta_x8$SampleID)
+} else {
+  rv <- as.character(meta_x8[[run_col_x8]])
+  rv[is.na(rv) | !nzchar(trimws(rv))] <- "unknown_run"
+  run_of_x8 <- stats::setNames(rv, meta_x8$SampleID)
+}
+
+# Per genus and run: control prevalence and maximum control reads.
+# A run with no control falls back to all controls (flagged).
+runs_x8 <- unique(unname(run_of_x8[colnames(genus_mat_x8)]))
+ctrl_by_run_x8 <- lapply(stats::setNames(runs_x8, runs_x8), function(r) {
+  ids <- ctrl_ids_x8[run_of_x8[ctrl_ids_x8] == r]
+  fallback <- length(ids) == 0L
+  if (fallback) ids <- ctrl_ids_x8
+  m <- genus_mat_x8[, ids, drop = FALSE]
+  tibble::tibble(
+    run = r, genus_raw = rownames(m),
+    ctrl_prev = rowMeans(m > 0),
+    ctrl_max_reads = apply(m, 1, max),
+    n_controls_used = length(ids),
+    ctrl_fallback_all_runs = fallback
+  )
+})
+ctrl_feat_x8 <- dplyr::bind_rows(ctrl_by_run_x8)
+
+# Optional decontam prevalence score at genus level (labels not used).
+if (HAS_DECONTAM_X8) {
+  clin_ids_x8 <- setdiff(colnames(genus_mat_x8), ctrl_ids_x8)
+  use_ids_x8 <- c(clin_ids_x8, ctrl_ids_x8)
+  seqtab_x8 <- t(genus_mat_x8[, use_ids_x8, drop = FALSE])
+  keep_x8 <- rowSums(seqtab_x8) > 0
+  batch_x8 <- if (length(unique(run_of_x8[use_ids_x8[keep_x8]])) > 1L) {
+    run_of_x8[use_ids_x8[keep_x8]]
+  } else NULL
+  dc_x8 <- decontam::isContaminant(
+    seqtab_x8[keep_x8, , drop = FALSE],
+    neg = use_ids_x8[keep_x8] %in% ctrl_ids_x8,
+    method = "prevalence", batch = batch_x8, threshold = 0.5
+  )
+  decontam_x8 <- tibble::tibble(genus_raw = rownames(dc_x8), decontam_p = dc_x8$p)
+} else {
+  warning("decontam not installed: decontam_p feature omitted.")
+  decontam_x8 <- tibble::tibble(genus_raw = character(), decontam_p = numeric())
+}
+
+# Specimen-level features for every retained-read specimen (reviewed and unreviewed).
+ntaxa_x8 <- detections %>%
+  dplyr::mutate(SampleID = as.character(SampleID)) %>%
+  dplyr::filter(is.finite(reads), reads > 0) %>%
+  dplyr::count(SampleID, name = "n_taxa_specimen")
+spec_x8 <- clinical_annotated8 %>%
+  dplyr::mutate(SampleID = as.character(SampleID)) %>%
+  dplyr::select(SampleID, depth_16S, Sample_category, Sample_site, group_code) %>%
+  dplyr::left_join(ntaxa_x8, by = "SampleID", relationship = "one-to-one") %>%
+  dplyr::mutate(n_taxa_specimen = dplyr::coalesce(n_taxa_specimen, 0L)) %>%
+  context_groups_x8()
+
+# Attach every feature to a detection table with SampleID, genus_raw, reads, rel_ab_pct.
+# Genera never seen in any control get prevalence 0 and 0 control reads.
+add_features_x8 <- function(d) {
+  d %>%
+    dplyr::mutate(SampleID = as.character(SampleID),
+                  run = unname(run_of_x8[SampleID])) %>%
+    dplyr::select(-dplyr::any_of(c("depth_16S", "n_taxa_specimen", "site_x", "category_x",
+                                   "ctrl_prev", "ctrl_max_reads", "decontam_p"))) %>%
+    dplyr::left_join(spec_x8 %>% dplyr::select(SampleID, depth_16S, n_taxa_specimen,
+                                               site_x, category_x),
+                     by = "SampleID", relationship = "many-to-one") %>%
+    dplyr::left_join(ctrl_feat_x8 %>% dplyr::select(run, genus_raw, ctrl_prev, ctrl_max_reads),
+                     by = c("run", "genus_raw"), relationship = "many-to-one") %>%
+    dplyr::left_join(decontam_x8, by = "genus_raw", relationship = "many-to-one") %>%
+    dplyr::mutate(
+      ctrl_prev = dplyr::coalesce(ctrl_prev, 0),
+      ctrl_max_reads = dplyr::coalesce(ctrl_max_reads, 0),
+      # No decontam score (genus absent from controls or package missing): 1 = no contaminant signal.
+      decontam_p = dplyr::coalesce(decontam_p, 1),
+      log10_reads = log10(reads + 1),
+      log10_depth = log10(depth_16S + 1),
+      log10_ntaxa = log10(n_taxa_specimen + 1),
+      log10_ctrl_reads = log10(ctrl_max_reads + 1)
+    )
+}
+
+q1x <- q1_ml %>%
+  dplyr::mutate(SampleID = as.character(SampleID), outer_fold = outer_id8) %>%
+  add_features_x8()
+
+if (anyNA(q1x$run)) stop("Some Q1 specimens have no run assignment in meta_all.")
+if (anyNA(q1x$depth_16S)) stop("Some Q1 specimens are missing from clinical_annotated8.")
+stopifnot(nrow(q1x) == 385L, identical(q1x$ExpertRow, q1_ml$ExpertRow))
+
+# Audit: how informative are the control features, and are they confounded with the label?
+ctrl_audit_x8 <- q1x %>%
+  dplyr::group_by(Verdict = dplyr::if_else(pathogen == 1L, "Pathogen", "Contaminant")) %>%
+  dplyr::summarise(
+    n = dplyr::n(),
+    pct_genus_in_any_control = 100 * mean(ctrl_prev > 0),
+    median_ctrl_prev = stats::median(ctrl_prev),
+    median_log10_reads = stats::median(log10_reads),
+    median_log10_depth = stats::median(log10_depth),
+    median_n_taxa = stats::median(n_taxa_specimen),
+    median_decontam_p = stats::median(decontam_p),
+    .groups = "drop"
+  )
+print(ctrl_audit_x8)
+run_audit_x8 <- tibble::tibble(
+  run_column = dplyr::coalesce(run_col_x8, "none: pooled"),
+  n_runs = length(runs_x8),
+  n_controls = length(ctrl_ids_x8),
+  runs_without_controls = sum(vapply(ctrl_by_run_x8, function(z) z$ctrl_fallback_all_runs[1], logical(1))),
+  decontam_used = HAS_DECONTAM_X8
+)
+print(run_audit_x8)
+readr::write_tsv(ctrl_audit_x8, file.path(out8x, "S8x_contamination_features_by_verdict.tsv"))
+readr::write_tsv(run_audit_x8, file.path(out8x, "S8x_control_run_audit.tsv"))
+```
+
+## 8.10C Penalised models with contamination features
+
+Four feature sets, all fitted and evaluated on the same rows and folds as the frozen model:
+
+| Model | Predictors |
+|---|---|
+| M0 frozen | genus (≥5 in training, else `Other_genus`) + log10 relative abundance (Section 8.6 predictions, not refitted) |
+| M1 | M0 + log10 reads, log10 depth, log10 number of taxa, control prevalence, log10 control reads, decontam score |
+| M2 | M1 + specimen material + anatomical site (unknown site kept as its own level) |
+| M3 | M2 **without genus**: tests whether contamination and context features alone can rank detections, which is what matters for genera never seen in training |
+
+```{r s8x-contamination-models}
+NUM_CONTAM_X8 <- c("log10_rel", "log10_reads", "log10_depth", "log10_ntaxa",
+                   "ctrl_prev", "log10_ctrl_reads", "decontam_p")
+feature_sets_x8 <- list(
+  M1_genus_contam = list(genus = TRUE, num = NUM_CONTAM_X8, context = FALSE),
+  M2_genus_contam_context = list(genus = TRUE, num = NUM_CONTAM_X8, context = TRUE),
+  M3_contam_context_no_genus = list(genus = FALSE, num = NUM_CONTAM_X8, context = TRUE)
+)
+
+# Train-only vocabulary; unseen levels map to an explicit Other level.
+vocab_x8 <- function(train) {
+  keep <- function(x, k) sort(names(which(table(x) >= k)))
+  list(genus = keep(train$genus_raw, 5L),
+       site = keep(train$site_x, 1L),
+       category = keep(train$category_x, 3L))
+}
+design_x8 <- function(d, vocab, spec) {
+  df <- as.data.frame(d[, spec$num, drop = FALSE])
+  if (spec$genus) {
+    df$genus <- factor(ifelse(d$genus_raw %in% vocab$genus, d$genus_raw, "Other_genus"),
+                       levels = c(vocab$genus, "Other_genus"))
+  }
+  if (spec$context) {
+    df$site <- factor(ifelse(d$site_x %in% vocab$site, d$site_x, "Other_site"),
+                      levels = c(vocab$site, "Other_site"))
+    df$category <- factor(ifelse(d$category_x %in% vocab$category, d$category_x, "Other_material"),
+                          levels = c(vocab$category, "Other_material"))
+  }
+  Matrix::sparse.model.matrix(~ . - 1, data = df)
+}
+
+# A numeric feature with no variation in the training fold (for example decontam_p
+# when decontam is not installed) is dropped for that fold; glmnet fails on it.
+drop_constant_x8 <- function(spec, train) {
+  spec$num <- spec$num[vapply(spec$num, function(v) {
+    s <- stats::sd(train[[v]]); is.finite(s) && s > 0
+  }, logical(1))]
+  spec
+}
+
+fit_predict_x8 <- function(train, test, spec, fold) {
+  spec <- drop_constant_x8(spec, train)
+  vocab <- vocab_x8(train)
+  x_tr <- design_x8(train, vocab, spec)
+  x_te <- design_x8(test, vocab, spec)
+  stopifnot(identical(colnames(x_tr), colnames(x_te)))
+  # Same inner-fold seed as Section 8.6.
+  inner <- assign_group_folds8(train$Patient, k = 5L, seed = 1000L + fold)
+  fit <- glmnet::cv.glmnet(x_tr, train$pathogen, family = "binomial", alpha = 0.5,
+                           foldid = inner, type.measure = "deviance", standardize = TRUE)
+  list(p = as.numeric(stats::predict(fit, newx = x_te, s = "lambda.min", type = "response")),
+       fit = fit)
+}
+
+oof_x8 <- list()
+coef_x8 <- list()
+for (m in names(feature_sets_x8)) {
+  for (f in sort(unique(q1x$outer_fold))) {
+    tr <- q1x[q1x$outer_fold != f, , drop = FALSE]
+    te <- q1x[q1x$outer_fold == f, , drop = FALSE]
+    res <- fit_predict_x8(tr, te, feature_sets_x8[[m]], f)
+    oof_x8[[paste(m, f)]] <- tibble::tibble(
+      ExpertRow = te$ExpertRow, Patient = te$Patient, truth = te$pathogen,
+      fold = f, model = m, prob_pathogen = res$p)
+    cf <- as.matrix(stats::coef(res$fit, s = "lambda.min"))
+    coef_x8[[paste(m, f)]] <- tibble::tibble(model = m, fold = f,
+                                             feature = rownames(cf), coefficient = cf[, 1])
+  }
+}
+oof_x8 <- dplyr::bind_rows(oof_x8)
+coef_x8 <- dplyr::bind_rows(coef_x8)
+stopifnot(nrow(oof_x8) == 385L * length(feature_sets_x8),
+          !anyDuplicated(oof_x8[c("ExpertRow", "model")]))
+
+# Which numeric features survive the penalty, and how stable is that across folds?
+coef_stability_x8 <- coef_x8 %>%
+  dplyr::filter(feature %in% NUM_CONTAM_X8) %>%
+  dplyr::group_by(model, feature) %>%
+  dplyr::summarise(folds_nonzero = sum(coefficient != 0),
+                   median_coefficient = stats::median(coefficient),
+                   .groups = "drop")
+print(coef_stability_x8, n = Inf)
+readr::write_tsv(oof_x8, file.path(out8x, "S8x_contamination_models_oof_predictions.tsv"))
+readr::write_tsv(coef_stability_x8, file.path(out8x, "S8x_contamination_models_coefficient_stability.tsv"))
+```
+
+## 8.11 Genus × specimen-type mixed model (partial pooling instead of `Other_genus`)
+
+`glmer` with random intercepts for genus and for each genus × specimen-material combination, fixed effects for the contamination features and material, and a patient random intercept for clustering. Every genus keeps its own level, however rare: a genus seen once is shrunk towards the average instead of being merged with all other rare genera. Held-out predictions use the genus and genus × material effects but not the patient effect (held-out patients are new), and a genus or combination never seen in training gets an effect of zero (the population average).
+
+The specimen materials are the curated categories (Fluid, Tissue, Abscess, Implant, Other). There are no blood cultures in this cohort, so "CoNS in blood versus on an implant" becomes, for example, *Staphylococcus* in fluid versus on an implant.
+
+```{r s8x-mixed-model}
+num_mm_x8 <- c("log10_rel", "log10_reads", "log10_depth", "ctrl_prev")
+f_full_x8 <- pathogen ~ z_log10_rel + z_log10_reads + z_log10_depth + z_ctrl_prev +
+  category_x + (1 | genus_raw) + (1 | gxc) + (1 | Patient)
+f_reduced_x8 <- pathogen ~ z_log10_rel + z_log10_reads + z_log10_depth + z_ctrl_prev +
+  category_x + (1 | genus_raw) + (1 | Patient)
+ctrl_glmer_x8 <- lme4::glmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5))
+
+prep_mm_x8 <- function(d, train_ref) {
+  for (v in num_mm_x8) {
+    mu <- mean(train_ref[[v]]); s <- stats::sd(train_ref[[v]])
+    d[[paste0("z_", v)]] <- if (is.finite(s) && s > 0) (d[[v]] - mu) / s else 0
+  }
+  d %>% dplyr::mutate(
+    genus_raw = factor(genus_raw),
+    gxc = factor(paste(genus_raw, category_x, sep = " | ")),
+    category_x = factor(category_x, levels = sort(unique(train_ref$category_x))),
+    Patient = factor(Patient)
+  )
+}
+
+fit_glmer_x8 <- function(train) {
+  fit <- tryCatch(lme4::glmer(f_full_x8, data = train, family = stats::binomial(),
+                              control = ctrl_glmer_x8), error = function(e) e)
+  used <- "genus + genus×material + patient"
+  # A singular fit (some variance estimated as 0) is kept: that term then simply
+  # contributes nothing. Only a failed fit falls back to the reduced model.
+  if (inherits(fit, "error")) {
+    fit <- lme4::glmer(f_reduced_x8, data = train, family = stats::binomial(),
+                       control = ctrl_glmer_x8)
+    used <- "genus + patient (genus×material dropped: full model failed)"
+  }
+  list(fit = fit, formula_used = used,
+       singular = lme4::isSingular(fit),
+       conv_messages = paste(fit@optinfo$conv$lme4$messages, collapse = "; "))
+}
+
+mm_oof_x8 <- list(); mm_audit_x8 <- list()
+for (f in sort(unique(q1x$outer_fold))) {
+  tr_raw <- q1x[q1x$outer_fold != f, , drop = FALSE]
+  te_raw <- q1x[q1x$outer_fold == f, , drop = FALSE]
+  tr <- prep_mm_x8(tr_raw, tr_raw)
+  te <- prep_mm_x8(te_raw, tr_raw)
+  # A test material absent from training would break the fixed-effect design.
+  if (anyNA(te$category_x)) stop("Fold ", f, ": test specimen material not seen in training.")
+  mf <- fit_glmer_x8(tr)
+  re_form <- if (!grepl("dropped", mf$formula_used, fixed = TRUE)) {
+    ~ (1 | genus_raw) + (1 | gxc)
+  } else ~ (1 | genus_raw)
+  p <- stats::predict(mf$fit, newdata = te, re.form = re_form,
+                      allow.new.levels = TRUE, type = "response")
+  mm_oof_x8[[f]] <- tibble::tibble(ExpertRow = te_raw$ExpertRow, Patient = te_raw$Patient,
+                                   truth = te_raw$pathogen, fold = f,
+                                   model = "MM_genus_x_material_mixed", prob_pathogen = as.numeric(p))
+  mm_audit_x8[[f]] <- tibble::tibble(fold = f, formula_used = mf$formula_used,
+                                     singular = mf$singular, conv_messages = mf$conv_messages,
+                                     test_genera_unseen = sum(!unique(as.character(te_raw$genus_raw)) %in%
+                                                                as.character(tr$genus_raw)))
+}
+mm_oof_x8 <- dplyr::bind_rows(mm_oof_x8)
+mm_audit_x8 <- dplyr::bind_rows(mm_audit_x8)
+print(mm_audit_x8)
+stopifnot(nrow(mm_oof_x8) == 385L, all(is.finite(mm_oof_x8$prob_pathogen)))
+
+# Full-data fit: variance components and genus × material effects.
+q1x_mm <- prep_mm_x8(q1x, q1x)
+mm_full_x8 <- fit_glmer_x8(q1x_mm)
+print(summary(mm_full_x8$fit))
+vc_x8 <- as.data.frame(lme4::VarCorr(mm_full_x8$fit)) %>%
+  dplyr::transmute(random_effect = grp, SD_logit = sdcor)
+print(vc_x8)
+
+# Does the genus × material term earn its place? Likelihood-ratio test on the
+# same rows; the variance is tested on its boundary, so the p-value is halved.
+lrt_gxc_x8 <- tryCatch({
+  red <- lme4::glmer(f_reduced_x8, data = q1x_mm, family = stats::binomial(), control = ctrl_glmer_x8)
+  full <- lme4::glmer(f_full_x8, data = q1x_mm, family = stats::binomial(), control = ctrl_glmer_x8)
+  a <- stats::anova(red, full)
+  tibble::tibble(chisq = a$Chisq[2], df = a$Df[2], p_boundary_halved = a$`Pr(>Chisq)`[2] / 2,
+                 full_singular = lme4::isSingular(full))
+}, error = function(e) tibble::tibble(chisq = NA_real_, df = NA_real_,
+                                      p_boundary_halved = NA_real_, full_singular = NA))
+print(lrt_gxc_x8)
+
+# Conditional modes with approximate 95% intervals (genus + genus × material),
+# for combinations with at least 3 evaluations.
+re_x8 <- lme4::ranef(mm_full_x8$fit, condVar = TRUE)
+re_tab_x8 <- function(term) {
+  r <- re_x8[[term]]
+  if (is.null(r)) return(tibble::tibble())
+  se <- sqrt(attr(r, "postVar")[1, 1, ])
+  tibble::tibble(term = term, level = rownames(r), effect = r[, 1], se = se)
+}
+n_by_level_x8 <- dplyr::bind_rows(
+  q1x_mm %>% dplyr::count(level = as.character(genus_raw), name = "n_evaluations") %>%
+    dplyr::mutate(term = "genus_raw"),
+  q1x_mm %>% dplyr::count(level = as.character(gxc), name = "n_evaluations") %>%
+    dplyr::mutate(term = "gxc")
+)
+blup_x8 <- dplyr::bind_rows(re_tab_x8("genus_raw"), re_tab_x8("gxc")) %>%
+  dplyr::left_join(n_by_level_x8, by = c("term", "level")) %>%
+  dplyr::mutate(low = effect - 1.96 * se, high = effect + 1.96 * se)
+readr::write_tsv(vc_x8, file.path(out8x, "S8x_mixed_variance_components.tsv"))
+readr::write_tsv(lrt_gxc_x8, file.path(out8x, "S8x_mixed_genus_by_material_LRT.tsv"))
+readr::write_tsv(blup_x8, file.path(out8x, "S8x_mixed_genus_and_genus_by_material_effects.tsv"))
+readr::write_tsv(mm_audit_x8, file.path(out8x, "S8x_mixed_fold_audit.tsv"))
+
+plot_blup_x8 <- blup_x8 %>%
+  dplyr::filter(n_evaluations >= 3) %>%
+  dplyr::mutate(term = dplyr::recode(term, genus_raw = "A. Genus",
+                                     gxc = "B. Genus x specimen material (deviation from genus)")) %>%
+  dplyr::group_by(term) %>%
+  dplyr::slice_max(abs(effect), n = 20, with_ties = FALSE) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(label = paste0(level, " (n=", n_evaluations, ")"),
+                label = stats::reorder(label, effect))
+p_blup_x8 <- ggplot2::ggplot(plot_blup_x8, ggplot2::aes(x = effect, y = label)) +
+  ggplot2::geom_vline(xintercept = 0, linetype = "dashed", colour = "grey55") +
+  ggplot2::geom_errorbarh(ggplot2::aes(xmin = low, xmax = high), height = 0.2, colour = "grey40") +
+  ggplot2::geom_point(colour = "#315B76", size = 2.4) +
+  ggplot2::facet_wrap(~ term, scales = "free_y", ncol = 2) +
+  ggplot2::labs(x = "Random effect on the log-odds of an expert Pathogen verdict",
+                y = NULL,
+                caption = paste("Conditional modes with approximate 95% intervals; levels with at least",
+                                "3 evaluations, 20 largest per panel. Shrunk estimates, not odds ratios.")) +
+  ggplot2::theme_classic(base_size = 11)
+print(p_blup_x8)
+ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_genus_by_material_effects.pdf"), p_blup_x8,
+                width = 260, height = 170, units = "mm", device = grDevices::cairo_pdf)
+ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_genus_by_material_effects.png"), p_blup_x8,
+                width = 260, height = 170, units = "mm", dpi = 600, bg = "white")
+```
+
+## 8.12 Vote-share labels from the three ID specialists
+
+Each reviewer's Q1 answer is coded as Pathogen (known or likely pathogen, codes 1–2) or Contaminant (likely contaminant, code 3); other answers are non-informative, exactly as in the Section 4 majority rule. The label is the number of Pathogen votes out of the informative votes, and `glmnet` is given the two vote counts directly (a binomial with 1–3 trials per detection). This lets evaluations without a majority (unresolved) contribute.
+
+To compare like with like, each outer fold fits **both** a hard-label model (majority verdict, resolved rows only, as in Section 8.6) and a soft-label model (vote counts, all rows with at least one informative vote), with the same predictors. Both are scored on (a) the 385 resolved rows against the majority verdict, so they line up with M0–M3, and (b) the held-out unresolved rows against their vote share.
+
+```{r s8x-vote-share}
+rev_cols_x8 <- c("Rev1", "Rev2", "Rev3")
+if (!all(c(rev_cols_x8, "Taxon") %in% names(expert_q1))) {
+  stop("expert_q1 must carry Rev1, Rev2, Rev3 and Taxon (Section 4).")
+}
+if (nrow(expert_q1) != 500L) stop("expert_q1 should have 500 rows; it has ", nrow(expert_q1))
+
+# Section 6 defines ExpertRow as the row number of expert_q1. Verify that before joining.
+votes_x8 <- expert_q1 %>%
+  dplyr::mutate(ExpertRow = dplyr::row_number()) %>%
+  dplyr::select(ExpertRow, Taxon_check = Taxon, dplyr::all_of(rev_cols_x8)) %>%
+  dplyr::mutate(dplyr::across(dplyr::all_of(rev_cols_x8), as.character)) %>%
+  dplyr::rowwise() %>%
+  dplyr::mutate(
+    n_path_votes = sum(c(Rev1, Rev2, Rev3) %in% c("1", "2")),
+    n_cont_votes = sum(c(Rev1, Rev2, Rev3) %in% "3")
+  ) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(n_informative = n_path_votes + n_cont_votes,
+                vote_share = dplyr::if_else(n_informative > 0, n_path_votes / n_informative, NA_real_))
+
+check_x8 <- q1_8_all %>%
+  dplyr::select(ExpertRow, Taxon_expert) %>%
+  dplyr::inner_join(votes_x8 %>% dplyr::select(ExpertRow, Taxon_check), by = "ExpertRow")
+if (nrow(check_x8) != 500L ||
+    any(as.character(check_x8$Taxon_expert) != as.character(check_x8$Taxon_check), na.rm = TRUE)) {
+  stop("ExpertRow does not line up with expert_q1 row order: fix the join before using vote shares.")
+}
+
+# Consistency with the majority verdict on the 385 modelled rows.
+vote_check_x8 <- q1_ml %>%
+  dplyr::select(ExpertRow, pathogen) %>%
+  dplyr::inner_join(votes_x8, by = "ExpertRow") %>%
+  dplyr::count(pathogen, n_path_votes, n_cont_votes, name = "n")
+print(vote_check_x8, n = Inf)
+if (any(with(vote_check_x8, (pathogen == 1 & n_path_votes < 2) | (pathogen == 0 & n_cont_votes < 2)))) {
+  stop("Some majority verdicts disagree with the recoded votes: check the Q1 code mapping.")
+}
+
+# Soft-label population: all abundance-linked evaluations with at least one informative vote.
+soft_x8 <- q1_8_all %>%
+  dplyr::filter(dplyr::coalesce(abundance_linked, FALSE),
+                is.finite(reads), is.finite(rel_ab_pct)) %>%
+  dplyr::inner_join(votes_x8 %>% dplyr::select(ExpertRow, n_path_votes, n_cont_votes,
+                                               n_informative, vote_share),
+                    by = "ExpertRow", relationship = "one-to-one") %>%
+  dplyr::filter(n_informative >= 1) %>%
+  dplyr::mutate(
+    SampleID = as.character(SampleID),
+    Patient = as.character(patient_key),
+    Patient = dplyr::if_else(is.na(Patient) | trimws(Patient) == "",
+                             paste0("unlinked_", SampleID), Patient),
+    genus_raw = if (exists("strip_db_suffix")) strip_db_suffix(Genus) else as.character(Genus),
+    genus_raw = dplyr::if_else(is.na(genus_raw) | !nzchar(genus_raw), "Unclassified", genus_raw),
+    log10_rel = log10(rel_ab_pct + pseudo_rel8),
+    resolved = Verdict_lab %in% c("Pathogen", "Contaminant"),
+    pathogen = dplyr::if_else(resolved, as.integer(Verdict_lab == "Pathogen"), NA_integer_)
+  ) %>%
+  add_features_x8()
+stopifnot(all(q1_ml$ExpertRow %in% soft_x8$ExpertRow))
+
+# Folds: patients already in q1_ml keep their Section 8.6 fold; new patients
+# (only present through unresolved rows) are assigned with a fixed seed.
+fold_of_patient_x8 <- tapply(outer_id8, q1_ml$Patient, unique)
+new_pts_x8 <- setdiff(unique(soft_x8$Patient), names(fold_of_patient_x8))
+set.seed(20261207L)
+new_folds_x8 <- stats::setNames(sample(rep(1:5, length.out = length(new_pts_x8))), new_pts_x8)
+all_folds_x8 <- c(unlist(fold_of_patient_x8), new_folds_x8)
+soft_x8$outer_fold <- unname(all_folds_x8[soft_x8$Patient])
+stopifnot(!anyNA(soft_x8$outer_fold))
+# Resolved rows must keep exactly their Section 8.6 fold.
+stopifnot(identical(
+  soft_x8$outer_fold[match(q1_ml$ExpertRow, soft_x8$ExpertRow)], outer_id8))
+
+soft_pop_x8 <- soft_x8 %>%
+  dplyr::summarise(n_rows = dplyr::n(), n_resolved = sum(resolved),
+                   n_unresolved = sum(!resolved),
+                   n_specimens = dplyr::n_distinct(SampleID),
+                   n_patients = dplyr::n_distinct(Patient),
+                   n_new_patients = length(new_pts_x8))
+print(soft_pop_x8)
+
+soft_specs_x8 <- list(
+  genus_abundance = list(genus = TRUE, num = "log10_rel", context = FALSE),
+  genus_contam = feature_sets_x8$M1_genus_contam
+)
+soft_oof_x8 <- list()
+for (s in names(soft_specs_x8)) {
+  for (f in sort(unique(soft_x8$outer_fold))) {
+    tr_all <- soft_x8[soft_x8$outer_fold != f, , drop = FALSE]
+    te <- soft_x8[soft_x8$outer_fold == f, , drop = FALSE]
+    tr_hard <- tr_all[tr_all$resolved, , drop = FALSE]
+    hard <- fit_predict_x8(tr_hard, te, soft_specs_x8[[s]], f)
+    # Soft labels: two-column count matrix (Contaminant, Pathogen); glmnet models column 2.
+    # Inner folds by patient over all training rows.
+    vocab <- vocab_x8(tr_hard)   # same vocabulary as the hard model
+    spec_s <- drop_constant_x8(soft_specs_x8[[s]], tr_hard)
+    x_tr <- design_x8(tr_all, vocab, spec_s)
+    x_te <- design_x8(te, vocab, spec_s)
+    inner <- assign_group_folds8(tr_all$Patient, k = 5L, seed = 1000L + f)
+    y_counts <- cbind(tr_all$n_cont_votes, tr_all$n_path_votes)
+    fit_s <- glmnet::cv.glmnet(x_tr, y_counts, family = "binomial", alpha = 0.5,
+                               foldid = inner, type.measure = "deviance", standardize = TRUE)
+    p_soft <- as.numeric(stats::predict(fit_s, newx = x_te, s = "lambda.min", type = "response"))
+    soft_oof_x8[[paste(s, f)]] <- tibble::tibble(
+      ExpertRow = te$ExpertRow, Patient = te$Patient, fold = f, features = s,
+      resolved = te$resolved, truth = te$pathogen, vote_share = te$vote_share,
+      n_informative = te$n_informative,
+      prob_hard = hard$p, prob_soft = p_soft)
+  }
+}
+soft_oof_x8 <- dplyr::bind_rows(soft_oof_x8)
+
+# (b) Unresolved rows: error against the vote share, weighted by informative votes.
+soft_unresolved_x8 <- soft_oof_x8 %>%
+  dplyr::filter(!resolved) %>%
+  dplyr::group_by(features) %>%
+  dplyr::summarise(
+    n_unresolved = dplyr::n(),
+    weighted_sq_error_hard = stats::weighted.mean((prob_hard - vote_share)^2, n_informative),
+    weighted_sq_error_soft = stats::weighted.mean((prob_soft - vote_share)^2, n_informative),
+    mean_prob_hard = mean(prob_hard), mean_prob_soft = mean(prob_soft),
+    mean_vote_share = mean(vote_share),
+    .groups = "drop")
+print(soft_unresolved_x8)
+readr::write_tsv(soft_pop_x8, file.path(out8x, "S8x_vote_share_population.tsv"))
+readr::write_tsv(soft_oof_x8, file.path(out8x, "S8x_vote_share_oof_predictions.tsv"))
+readr::write_tsv(soft_unresolved_x8, file.path(out8x, "S8x_vote_share_unresolved_rows.tsv"))
+```
+
+## 8.13 Head-to-head comparison on the same 385 evaluations
+
+```{r s8x-comparison}
+# Collect out-of-fold predictions on the 385 resolved rows.
+base_rows_x8 <- q1x %>% dplyr::select(ExpertRow, Patient, truth = pathogen, fold = outer_fold)
+soft_resolved_x8 <- soft_oof_x8 %>%
+  dplyr::filter(resolved) %>%
+  dplyr::select(ExpertRow, features, prob_hard, prob_soft) %>%
+  tidyr::pivot_longer(c(prob_hard, prob_soft), names_to = "label_type", values_to = "prob_pathogen") %>%
+  dplyr::mutate(model = paste0("V_", features, "_", sub("prob_", "", label_type), "_label")) %>%
+  dplyr::select(ExpertRow, model, prob_pathogen)
+
+all_oof_x8 <- dplyr::bind_rows(
+  cv_pred8 %>% dplyr::transmute(ExpertRow, model = "M0_frozen_genus_abundance", prob_pathogen),
+  cv_pred8 %>% dplyr::transmute(ExpertRow, model = "B_training_fold_prevalence",
+                                prob_pathogen = prob_prevalence_baseline),
+  base_rows_x8 %>% dplyr::transmute(ExpertRow, model = "B_always_pathogen", prob_pathogen = 1),
+  oof_x8 %>% dplyr::select(ExpertRow, model, prob_pathogen),
+  mm_oof_x8 %>% dplyr::select(ExpertRow, model, prob_pathogen),
+  soft_resolved_x8
+) %>%
+  dplyr::inner_join(base_rows_x8, by = "ExpertRow", relationship = "many-to-one")
+stopifnot(all(table(all_oof_x8$model) == 385L))
+
+wide_x8 <- all_oof_x8 %>%
+  dplyr::select(ExpertRow, Patient, truth, model, prob_pathogen) %>%
+  tidyr::pivot_wider(names_from = model, values_from = prob_pathogen)
+ref_x8 <- wide_x8$M0_frozen_genus_abundance
+
+models_x8 <- unique(all_oof_x8$model)
+compare_x8 <- dplyr::bind_rows(lapply(models_x8, function(m) {
+  sc <- score_x8(wide_x8$truth, wide_x8[[m]])
+  ci <- if (m %in% c("M0_frozen_genus_abundance", "B_always_pathogen")) {
+    tibble::tibble(dBrier_low = NA_real_, dBrier_high = NA_real_,
+                   dAUROC_low = NA_real_, dAUROC_high = NA_real_)
+  } else boot_delta_x8(wide_x8$truth, wide_x8[[m]], ref_x8, wide_x8$Patient)
+  dplyr::bind_cols(tibble::tibble(model = m), sc, ci)
+})) %>%
+  dplyr::mutate(
+    dBrier = Brier - Brier[model == "M0_frozen_genus_abundance"],
+    dAUROC = AUROC - AUROC[model == "M0_frozen_genus_abundance"]
+  ) %>%
+  dplyr::mutate(dplyr::across(c(LogLoss, Calibration_intercept, Calibration_slope),
+                              ~ dplyr::if_else(model %in% c("B_always_pathogen", "B_training_fold_prevalence"),
+                                               NA_real_, .x))) %>%
+  dplyr::arrange(Brier)
+# Constant baselines have no ranking (AUROC 0.5); their log loss and calibration are not meaningful.
+print(compare_x8, n = Inf, width = Inf)
+readr::write_tsv(compare_x8, file.path(out8x, "S8x_Table_extension_models_vs_frozen.tsv"))
+
+model_labels_x8 <- c(
+  M0_frozen_genus_abundance = "M0 Frozen: genus + abundance",
+  M1_genus_contam = "M1 + contamination features",
+  M2_genus_contam_context = "M2 + contamination + site/material",
+  M3_contam_context_no_genus = "M3 Contamination + site/material, no genus",
+  MM_genus_x_material_mixed = "MM Mixed: genus x material, partial pooling",
+  V_genus_abundance_hard_label = "V Genus + abundance, majority label (refit)",
+  V_genus_abundance_soft_label = "V Genus + abundance, vote-share label",
+  V_genus_contam_hard_label = "V M1 features, majority label (refit)",
+  V_genus_contam_soft_label = "V M1 features, vote-share label",
+  B_training_fold_prevalence = "Baseline: training-fold prevalence",
+  B_always_pathogen = "Baseline: always Pathogen"
+)
+
+# Figure A: paired ΔBrier against the frozen model.
+forest_x8 <- compare_x8 %>%
+  dplyr::filter(!is.na(dBrier_low)) %>%
+  dplyr::mutate(label = factor(model_labels_x8[model],
+                               levels = rev(unname(model_labels_x8[names(model_labels_x8) %in% model]))))
+p_forest_x8 <- ggplot2::ggplot(forest_x8, ggplot2::aes(x = dBrier, y = label)) +
+  ggplot2::geom_vline(xintercept = 0, linetype = "dashed", colour = "grey55") +
+  ggplot2::geom_errorbarh(ggplot2::aes(xmin = dBrier_low, xmax = dBrier_high),
+                          height = 0.18, colour = "grey35") +
+  ggplot2::geom_point(size = 2.8, colour = "#315B76") +
+  ggplot2::labs(title = "A. Change in Brier score against the frozen model",
+                x = "Change in Brier score (negative = better than frozen)", y = NULL) +
+  ggplot2::theme_classic(base_size = 11)
+
+# Figure B: grouped calibration (quintiles of predicted probability) for the main candidates.
+cal_models_x8 <- c("M0_frozen_genus_abundance", "M1_genus_contam", "M3_contam_context_no_genus",
+                   "MM_genus_x_material_mixed", "V_genus_contam_soft_label")
+cal_x8 <- all_oof_x8 %>%
+  dplyr::filter(model %in% cal_models_x8) %>%
+  dplyr::group_by(model) %>%
+  dplyr::mutate(bin = dplyr::ntile(prob_pathogen, 5)) %>%
+  dplyr::group_by(model, bin) %>%
+  dplyr::summarise(n = dplyr::n(), predicted = mean(prob_pathogen), observed = mean(truth),
+                   .groups = "drop") %>%
+  dplyr::mutate(label = model_labels_x8[model])
+p_cal_x8 <- ggplot2::ggplot(cal_x8, ggplot2::aes(predicted, observed, colour = label)) +
+  ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey60") +
+  ggplot2::geom_line() + ggplot2::geom_point(ggplot2::aes(size = n)) +
+  ggplot2::coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+  ggplot2::scale_size_continuous(range = c(1.5, 4), guide = "none") +
+  ggplot2::labs(title = "B. Calibration (quintiles of predicted probability)",
+                x = "Mean predicted Pathogen probability", y = "Observed Pathogen fraction",
+                colour = NULL) +
+  ggplot2::theme_classic(base_size = 11) +
+  ggplot2::theme(legend.position = "bottom") +
+  ggplot2::guides(colour = ggplot2::guide_legend(ncol = 1))
+
+fig_x8 <- (p_forest_x8 | p_cal_x8) +
+  patchwork::plot_layout(widths = c(1.25, 1)) +
+  patchwork::plot_annotation(
+    caption = paste0("385 resolved expert Q1 evaluations, 120 specimens, 93 patients; patient-grouped ",
+                     "out-of-fold predictions on the Section 8.6 folds.\n95% intervals: patient bootstrap ",
+                     "of fixed predictions, no refitting. Exploratory: several models compared on the same labels."),
+    theme = ggplot2::theme(plot.caption = ggplot2::element_text(hjust = 0),
+                           plot.caption.position = "plot"))
+print(fig_x8)
+ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_extension_models_Brier_calibration.pdf"), fig_x8,
+                width = 330, height = 165, units = "mm", device = grDevices::cairo_pdf)
+ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_extension_models_Brier_calibration.png"), fig_x8,
+                width = 330, height = 165, units = "mm", dpi = 600, bg = "white")
+
+# Editable tables in one workbook.
+writexl::write_xlsx(
+  list(
+    "Model comparison" = compare_x8 %>% dplyr::mutate(model = model_labels_x8[model]),
+    "Contamination features" = ctrl_audit_x8,
+    "Control run audit" = run_audit_x8,
+    "Coefficient stability" = coef_stability_x8,
+    "Mixed variance comps" = vc_x8,
+    "Mixed gxc LRT" = lrt_gxc_x8,
+    "Mixed fold audit" = mm_audit_x8,
+    "Vote-share population" = soft_pop_x8,
+    "Vote-share unresolved" = soft_unresolved_x8
+  ),
+  file.path(out8x, "TableS8x_extension_models.xlsx")
+)
+
+# Supplementary copies into the final-outputs folder, where the session provides it.
+if (exists("save_final")) {
+  save_final(file.path(out8x, "TableS8x_extension_models.xlsx"),
+             item = "Table S8x extension models", where = "Supplementary", notebook = "08")
+  save_final(file.path(dir_fig8x, c("FigureS8x_extension_models_Brier_calibration.pdf",
+                                    "FigureS8x_extension_models_Brier_calibration.png")),
+             item = "Figure S8x extension models", where = "Supplementary", notebook = "08")
+  save_final(file.path(dir_fig8x, c("FigureS8x_genus_by_material_effects.pdf",
+                                    "FigureS8x_genus_by_material_effects.png")),
+             item = "Figure S8x genus by material effects", where = "Supplementary", notebook = "08")
+}
+```
+
+### Pre-stated reading rule for 8.13
+
+Decide before looking at the table:
+
+- A model counts as an improvement only if its ΔBrier interval lies entirely below zero **and** its calibration slope is between 0.8 and 1.2. Anything else is reported as "no clear improvement".
+- M3 (no genus) is the one that matters for the 71 unreviewed specimens, because it does not depend on having seen the genus. If M3 is close to M0, contamination and context features carry most of the signal and the `Other_genus` problem is reduced. If M3 is much worse, the expert verdict is mostly a genus judgement and no feature set here will rescue unseen genera.
+- The vote-share models are compared with their own majority-label refit (same features, same folds), not only with M0, so the label effect is isolated.
+
+## 8.14 Exploratory re-scoring of the 71 unreviewed specimens
+
+Re-scores the 161 detections from Section 8.7 with the mixed model (MM, every genus kept) and the genus-free model (M3), fitted on all 385 evaluations, next to the frozen model's score. These remain unvalidated rankings for expert review, not classifications.
+
+```{r s8x-unreviewed-rescore}
+stopifnot(exists("cand8"), nrow(cand8) == 161L)
+cand_x8 <- cand8 %>%
+  dplyr::mutate(SampleID = as.character(SampleID)) %>%
+  add_features_x8()
+if (anyNA(cand_x8$depth_16S) || anyNA(cand_x8$run)) {
+  stop("Some unreviewed specimens lack depth or run metadata.")
+}
+
+# M3 fitted on all 385 rows.
+vocab_all_x8 <- vocab_x8(q1x)
+spec_m3_all <- drop_constant_x8(feature_sets_x8$M3_contam_context_no_genus, q1x)
+x_all_m3 <- design_x8(q1x, vocab_all_x8, spec_m3_all)
+x_cand_m3 <- design_x8(cand_x8, vocab_all_x8, spec_m3_all)
+inner_all_x8 <- assign_group_folds8(q1x$Patient, k = 5L, seed = 20261112L)
+fit_m3_all <- glmnet::cv.glmnet(x_all_m3, q1x$pathogen, family = "binomial", alpha = 0.5,
+                                foldid = inner_all_x8, type.measure = "deviance", standardize = TRUE)
+
+# Mixed model fitted on all 385 rows (q1x_mm, mm_full_x8 from 8.11).
+# Unreviewed specimens are new patients: the patient effect is not used for prediction.
+cand_mm_x8 <- prep_mm_x8(cand_x8 %>% dplyr::mutate(Patient = paste0("new_", SampleID)), q1x)
+if (anyNA(cand_mm_x8$category_x)) {
+  stop("An unreviewed specimen has a material category absent from the training data.")
+}
+re_form_all_x8 <- if (grepl("dropped", mm_full_x8$formula_used, fixed = TRUE)) {
+  ~ (1 | genus_raw)
+} else ~ (1 | genus_raw) + (1 | gxc)
+
+rescore_x8 <- cand_x8 %>%
+  dplyr::transmute(
+    detection_id, SampleID, Genus, Species, reads, rel_ab_pct, depth_16S, n_taxa_specimen,
+    ctrl_prev, genus_raw,
+    genus_in_training = genus_raw %in% q1x$genus_raw,
+    genus_modelled_in_frozen = genus_raw %in% model_bundle8$kept_genus,
+    prob_frozen_M0 = predicted_Q1_pathogen_probability,
+    prob_mixed_MM = as.numeric(stats::predict(mm_full_x8$fit, newdata = cand_mm_x8,
+                                              re.form = re_form_all_x8, allow.new.levels = TRUE,
+                                              type = "response")),
+    prob_no_genus_M3 = as.numeric(stats::predict(fit_m3_all, newx = x_cand_m3,
+                                                 s = "lambda.min", type = "response")),
+    review_status = "Unreviewed: model scores only"
+  )
+readr::write_tsv(rescore_x8, file.path(out8x, "S8x_unreviewed_rescored_detections.tsv"))
+
+rescore_summary_x8 <- rescore_x8 %>%
+  dplyr::mutate(group = dplyr::case_when(
+    genus_modelled_in_frozen ~ "Genus modelled in frozen model",
+    genus_in_training ~ "Seen in training, pooled as Other_genus",
+    TRUE ~ "Never seen in training")) %>%
+  dplyr::group_by(group) %>%
+  dplyr::summarise(n_detections = dplyr::n(),
+                   median_M0 = stats::median(prob_frozen_M0),
+                   median_MM = stats::median(prob_mixed_MM),
+                   median_M3 = stats::median(prob_no_genus_M3),
+                   n_M0_below_0.5 = sum(prob_frozen_M0 < 0.5),
+                   n_MM_below_0.5 = sum(prob_mixed_MM < 0.5),
+                   n_M3_below_0.5 = sum(prob_no_genus_M3 < 0.5),
+                   .groups = "drop")
+print(rescore_summary_x8)
+readr::write_tsv(rescore_summary_x8, file.path(out8x, "S8x_unreviewed_rescore_summary.tsv"))
+
+p_rescore_x8 <- rescore_x8 %>%
+  dplyr::mutate(group = dplyr::case_when(
+    genus_modelled_in_frozen ~ "Genus modelled in frozen model",
+    genus_in_training ~ "Seen, pooled as Other_genus",
+    TRUE ~ "Never seen in training")) %>%
+  tidyr::pivot_longer(c(prob_mixed_MM, prob_no_genus_M3), names_to = "model", values_to = "prob") %>%
+  dplyr::mutate(model = dplyr::recode(model, prob_mixed_MM = "Mixed model (MM)",
+                                      prob_no_genus_M3 = "No-genus model (M3)")) %>%
+  ggplot2::ggplot(ggplot2::aes(prob_frozen_M0, prob, colour = group)) +
+  ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey60") +
+  ggplot2::geom_jitter(width = 0.01, height = 0, alpha = 0.75, size = 2) +
+  ggplot2::facet_wrap(~ model) +
+  ggplot2::scale_colour_manual(values = c("Genus modelled in frozen model" = "#315B76",
+                                          "Seen, pooled as Other_genus" = "#BC5661",
+                                          "Never seen in training" = "#C9A227")) +
+  ggplot2::coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+  ggplot2::labs(x = "Frozen model (M0) score", y = "Extension model score", colour = NULL,
+                caption = paste("161 detections in 71 specimens without expert review.",
+                                "Scores are unvalidated predictions of an expert Q1 verdict.")) +
+  ggplot2::theme_classic(base_size = 11) + ggplot2::theme(legend.position = "bottom")
+print(p_rescore_x8)
+ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_unreviewed_rescored.pdf"), p_rescore_x8,
+                width = 230, height = 130, units = "mm", device = grDevices::cairo_pdf)
+ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_unreviewed_rescored.png"), p_rescore_x8,
+                width = 230, height = 130, units = "mm", dpi = 600, bg = "white")
+```
+
+## 8.15 Check 1: were the 161 scored detections filtered the same way as the taxa the experts saw?
+
+The frozen model was trained on detections the experts were shown. The 161 scored detections in the unreviewed specimens come straight from `detections`. If the experts only saw taxa above some read or abundance level, the scored set contains low-level rows that would never have reached an expert, and the scores are not comparable.
+
+Method: within the **reviewed** specimens, mark every `detections` row as evaluated or not (matched on specimen, genus and species to the expert rows that have a defensible abundance link), and see where the evaluated rows sit in reads and relative abundance. Then place the 161 unreviewed detections on the same scale.
+
+```{r s8x-check-detection-filter}
+key_x8 <- function(sid, g, s) paste(as.character(sid), strip_db_suffix(g),
+                                    dplyr::coalesce(as.character(s), ""), sep = "||")
+evaluated_keys_x8 <- q1_8_all %>%
+  dplyr::filter(dplyr::coalesce(abundance_linked, FALSE)) %>%
+  dplyr::mutate(k = key_x8(SampleID, Genus, Species)) %>%
+  dplyr::pull(k) %>% unique()
+reviewed_ids_x8 <- unique(as.character(q1_8_all$SampleID))
+
+det_all_x8 <- detections %>%
+  dplyr::mutate(SampleID = as.character(SampleID)) %>%
+  dplyr::filter(is.finite(reads), reads > 0, is.finite(rel_ab_pct))
+det_reviewed_x8 <- det_all_x8 %>%
+  dplyr::filter(SampleID %in% reviewed_ids_x8) %>%
+  dplyr::mutate(set = dplyr::if_else(key_x8(SampleID, Genus, Species) %in% evaluated_keys_x8,
+                                     "Reviewed specimen: shown to experts",
+                                     "Reviewed specimen: not shown to experts"))
+det_scored_x8 <- cand8 %>%
+  dplyr::mutate(SampleID = as.character(SampleID),
+                set = "Unreviewed specimen: scored by model")
+filter_long_x8 <- dplyr::bind_rows(
+  det_reviewed_x8 %>% dplyr::select(SampleID, Genus, reads, rel_ab_pct, set),
+  det_scored_x8 %>% dplyr::select(SampleID, Genus, reads, rel_ab_pct, set))
+
+# How many evaluated rows did the key recover? A low number means the key
+# needs the Section 6 DetectionKey instead; then stop and fix before reading on.
+key_recovery_x8 <- sum(det_reviewed_x8$set == "Reviewed specimen: shown to experts")
+message("Evaluated detections recovered by the key: ", key_recovery_x8,
+        " (expert rows with an abundance link: ", sum(q1_8_all$abundance_linked, na.rm = TRUE), ")")
+
+filter_summary_x8 <- filter_long_x8 %>%
+  dplyr::group_by(set) %>%
+  dplyr::summarise(
+    n_detections = dplyr::n(), n_specimens = dplyr::n_distinct(SampleID),
+    min_reads = min(reads), p05_reads = stats::quantile(reads, .05), median_reads = stats::median(reads),
+    min_rel_ab_pct = min(rel_ab_pct), p05_rel_ab_pct = stats::quantile(rel_ab_pct, .05),
+    median_rel_ab_pct = stats::median(rel_ab_pct), .groups = "drop")
+print(filter_summary_x8, width = Inf)
+
+# Share of scored detections below the lowest and the 5th percentile of what experts saw.
+shown_x8 <- det_reviewed_x8 %>% dplyr::filter(set == "Reviewed specimen: shown to experts")
+below_x8 <- tibble::tibble(
+  n_scored = nrow(det_scored_x8),
+  n_below_min_reads_shown = sum(det_scored_x8$reads < min(shown_x8$reads)),
+  n_below_min_relab_shown = sum(det_scored_x8$rel_ab_pct < min(shown_x8$rel_ab_pct)),
+  n_below_p05_reads_shown = sum(det_scored_x8$reads < stats::quantile(shown_x8$reads, .05)),
+  n_below_p05_relab_shown = sum(det_scored_x8$rel_ab_pct < stats::quantile(shown_x8$rel_ab_pct, .05)))
+print(below_x8)
+
+# In reviewed specimens: share shown to experts by abundance band (reveals any cut-off).
+shown_by_band_x8 <- det_reviewed_x8 %>%
+  dplyr::mutate(relab_band = cut(rel_ab_pct, c(0, 0.1, 0.5, 1, 5, 100),
+                                 include.lowest = TRUE, right = FALSE)) %>%
+  dplyr::group_by(relab_band) %>%
+  dplyr::summarise(n = dplyr::n(),
+                   pct_shown = 100 * mean(set == "Reviewed specimen: shown to experts"),
+                   .groups = "drop")
+print(shown_by_band_x8)
+readr::write_tsv(filter_summary_x8, file.path(out8x, "S8x_check1_detection_filter_summary.tsv"))
+readr::write_tsv(below_x8, file.path(out8x, "S8x_check1_scored_below_expert_range.tsv"))
+readr::write_tsv(shown_by_band_x8, file.path(out8x, "S8x_check1_shown_by_abundance_band.tsv"))
+
+p_filter_x8 <- ggplot2::ggplot(filter_long_x8, ggplot2::aes(x = rel_ab_pct, colour = set)) +
+  ggplot2::stat_ecdf(linewidth = 0.9) +
+  ggplot2::scale_x_log10(labels = function(x) paste0(x, "%")) +
+  ggplot2::scale_colour_manual(values = c("Reviewed specimen: shown to experts" = "#315B76",
+                                          "Reviewed specimen: not shown to experts" = "#9AA5B1",
+                                          "Unreviewed specimen: scored by model" = "#BC5661")) +
+  ggplot2::labs(x = "Relative abundance (log scale)", y = "Cumulative share of detections",
+                colour = NULL,
+                caption = "If the red curve starts well left of the blue one, the scored set includes detections experts would not have seen.") +
+  ggplot2::theme_classic(base_size = 11) + ggplot2::theme(legend.position = "bottom")
+print(p_filter_x8)
+ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_check1_detection_filter.pdf"), p_filter_x8,
+                width = 200, height = 120, units = "mm", device = grDevices::cairo_pdf)
+ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_check1_detection_filter.png"), p_filter_x8,
+                width = 200, height = 120, units = "mm", dpi = 600, bg = "white")
+```
+
+**How to read Check 1.** If `pct_shown` drops sharply below some abundance band, that band is the experts' de facto filter: apply the same filter to `cand8` before scoring or reviewing, and report how many of the 161 it removes. If the scored and shown curves overlap, the sets are comparable and this concern is closed.
+
+## 8.16 Check 2: how do the 71 unreviewed specimens differ from the 136 reviewed ones?
+
+```{r s8x-check-selection}
+sel_x8 <- spec_x8 %>%
+  dplyr::left_join(clinical_annotated8 %>%
+                     dplyr::mutate(SampleID = as.character(SampleID)) %>%
+                     dplyr::select(SampleID, annotation_source),
+                   by = "SampleID", relationship = "one-to-one") %>%
+  dplyr::mutate(source = dplyr::recode(annotation_source, Expert = "Reviewed (136)",
+                                       Additional = "Unreviewed (71)"))
+stopifnot(!anyNA(sel_x8$source))
+
+depth_cmp_x8 <- sel_x8 %>%
+  dplyr::group_by(source) %>%
+  dplyr::summarise(n = dplyr::n(),
+                   median_depth = stats::median(depth_16S),
+                   q1_depth = stats::quantile(depth_16S, .25), q3_depth = stats::quantile(depth_16S, .75),
+                   median_n_taxa = stats::median(n_taxa_specimen), .groups = "drop")
+depth_test_x8 <- stats::wilcox.test(depth_16S ~ source, data = sel_x8)
+ntaxa_test_x8 <- stats::wilcox.test(n_taxa_specimen ~ source, data = sel_x8)
+print(depth_cmp_x8)
+
+cat_cmp_x8 <- function(var) {
+  tab <- table(sel_x8[[var]], sel_x8$source)
+  p <- if (nrow(tab) >= 2L && ncol(tab) >= 2L) {
+    stats::fisher.test(tab, simulate.p.value = TRUE, B = 1e4)$p.value
+  } else NA_real_
+  as.data.frame.matrix(tab) %>%
+    tibble::rownames_to_column("level") %>%
+    tibble::as_tibble() %>%
+    dplyr::mutate(variable = var,
+                  pct_reviewed = 100 * `Reviewed (136)` / sum(`Reviewed (136)`),
+                  pct_unreviewed = 100 * `Unreviewed (71)` / sum(`Unreviewed (71)`),
+                  fisher_p_simulated = p, .before = 1)
+}
+selection_x8 <- dplyr::bind_rows(cat_cmp_x8("group_code"), cat_cmp_x8("category_x"),
+                                 cat_cmp_x8("site_x"))
+selection_tests_x8 <- tibble::tibble(
+  comparison = c("Sequencing depth", "Number of taxa"),
+  wilcoxon_p = c(depth_test_x8$p.value, ntaxa_test_x8$p.value))
+print(selection_x8, n = Inf)
+print(selection_tests_x8)
+readr::write_tsv(depth_cmp_x8, file.path(out8x, "S8x_check2_depth_reviewed_vs_unreviewed.tsv"))
+readr::write_tsv(selection_x8, file.path(out8x, "S8x_check2_composition_reviewed_vs_unreviewed.tsv"))
+readr::write_tsv(selection_tests_x8, file.path(out8x, "S8x_check2_tests.tsv"))
+
+p_sel_a_x8 <- ggplot2::ggplot(sel_x8, ggplot2::aes(source, log10(depth_16S + 1))) +
+  ggplot2::geom_boxplot(width = 0.55, outlier.shape = NA, fill = "grey92") +
+  ggplot2::geom_jitter(width = 0.12, alpha = 0.6, size = 1.4, colour = "#315B76") +
+  ggplot2::labs(title = "A. Sequencing depth", x = NULL, y = "log10(retained reads + 1)") +
+  ggplot2::theme_classic(base_size = 11)
+p_sel_b_x8 <- sel_x8 %>%
+  dplyr::count(source, group_code) %>%
+  dplyr::group_by(source) %>% dplyr::mutate(pct = 100 * n / sum(n)) %>% dplyr::ungroup() %>%
+  ggplot2::ggplot(ggplot2::aes(source, pct, fill = group_code)) +
+  ggplot2::geom_col(width = 0.6) +
+  ggplot2::labs(title = "B. ePCR group", x = NULL, y = "% of specimens", fill = NULL) +
+  ggplot2::theme_classic(base_size = 11)
+p_sel_c_x8 <- sel_x8 %>%
+  dplyr::count(source, category_x) %>%
+  dplyr::group_by(source) %>% dplyr::mutate(pct = 100 * n / sum(n)) %>% dplyr::ungroup() %>%
+  ggplot2::ggplot(ggplot2::aes(source, pct, fill = category_x)) +
+  ggplot2::geom_col(width = 0.6) +
+  ggplot2::labs(title = "C. Specimen material", x = NULL, y = "% of specimens", fill = NULL) +
+  ggplot2::theme_classic(base_size = 11)
+fig_sel_x8 <- (p_sel_a_x8 | p_sel_b_x8 | p_sel_c_x8) +
+  patchwork::plot_annotation(caption = "Retained-read specimens only. Descriptive comparison; p-values in S8x_check2_tests.tsv.")
+print(fig_sel_x8)
+ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_check2_reviewed_vs_unreviewed.pdf"), fig_sel_x8,
+                width = 300, height = 120, units = "mm", device = grDevices::cairo_pdf)
+ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_check2_reviewed_vs_unreviewed.png"), fig_sel_x8,
+                width = 300, height = 120, units = "mm", dpi = 600, bg = "white")
+```
+
+**How to read Check 2.** If the 71 are mostly ePCR-negative or low-depth, their true pathogen share is probably far below the 70% in training, so any model trained here will over-call pathogens in them. Say so in the text even if the expert review below is done.
+
+## 8.17 Blinded review sheets for the 161 detections
+
+One workbook per ID specialist, with the same Q1 coding as the original review (1 known pathogen, 2 likely pathogen, 3 likely contaminant, 4 unknown). The sheets contain **no model scores** and the detection order is shuffled within each specimen, so the review is independent of the model. Use the same clinical-record access and questions as the original adjudication. Fill the `Q1` column only; keep `ReviewRow` untouched.
+
+```{r s8x-blinded-review-export}
+dir_review_x8 <- file.path(out8x, "expert_review_71")
+dir_completed_x8 <- file.path(dir_review_x8, "completed")
+dir.create(dir_completed_x8, recursive = TRUE, showWarnings = FALSE)
+
+set.seed(20261208L)
+review_x8 <- cand8 %>%
+  dplyr::mutate(SampleID = as.character(SampleID)) %>%
+  dplyr::left_join(spec_x8 %>% dplyr::select(SampleID, Sample_category, Sample_site, group_code),
+                   by = "SampleID", relationship = "many-to-one") %>%
+  dplyr::group_by(SampleID) %>% dplyr::slice_sample(prop = 1) %>% dplyr::ungroup() %>%
+  dplyr::arrange(SampleID) %>%
+  dplyr::mutate(ReviewRow = dplyr::row_number()) %>%
+  dplyr::transmute(ReviewRow, detection_id, SampleID, Sample_category, Sample_site,
+                   Taxon_16S = trimws(paste(Genus, dplyr::coalesce(Species, ""))),
+                   reads, rel_ab_pct = round(rel_ab_pct, 3),
+                   Q1 = NA_character_, Comment = NA_character_)
+stopifnot(nrow(review_x8) == 161L)
+
+# The key links ReviewRow back to the model scores; do not send it to reviewers.
+review_key_x8 <- review_x8 %>%
+  dplyr::select(ReviewRow, detection_id, SampleID, Taxon_16S) %>%
+  dplyr::left_join(rescore_x8 %>% dplyr::select(detection_id, prob_frozen_M0,
+                                                prob_mixed_MM, prob_no_genus_M3),
+                   by = "detection_id", relationship = "one-to-one")
+if (anyNA(review_key_x8$prob_frozen_M0)) stop("Review rows could not be matched back to model scores.")
+# Reviewers do not need the internal detection id.
+review_x8 <- review_x8 %>% dplyr::select(-detection_id)
+readr::write_tsv(review_key_x8, file.path(dir_review_x8, "KEY_do_not_send_review_rows_to_scores.tsv"))
+
+coding_x8 <- tibble::tibble(Q1 = c("1", "2", "3", "4"),
+                            meaning = c("Known pathogen", "Likely pathogen", "Likely contaminant", "Unknown"))
+for (r in c("Rev1", "Rev2", "Rev3")) {
+  f <- file.path(dir_review_x8, paste0("VALPOLY_71_blinded_Q1_review_", r, ".xlsx"))
+  if (file.exists(f)) {
+    message("Not overwritten (already exists): ", f)
+  } else {
+    writexl::write_xlsx(list(Review = review_x8, Coding = coding_x8), f)
+  }
+}
+message("Send the three VALPOLY_71_blinded_Q1_review_RevN.xlsx files to the reviewers. ",
+        "Save the completed files, same names, in: ", dir_completed_x8)
+```
+
+## 8.18 External validation once the three reviews are back
+
+Runs only when all three completed workbooks are in `expert_review_71/completed`. Majority rule as in Section 4 (two informative votes for the same side; known or likely pathogen both count as pathogen). The frozen model is scored as it was frozen: no refitting and no threshold change. This is the only validation in Section 8 on data the models never saw.
+
+```{r s8x-external-validation}
+completed_files_x8 <- file.path(dir_completed_x8,
+                                paste0("VALPOLY_71_blinded_Q1_review_", c("Rev1", "Rev2", "Rev3"), ".xlsx"))
+if (!all(file.exists(completed_files_x8))) {
+  message("External validation skipped: completed reviews not found in ", dir_completed_x8)
+} else {
+  if (!requireNamespace("readxl", quietly = TRUE)) stop("Install readxl.")
+  reviews_x8 <- lapply(completed_files_x8, function(f) {
+    readxl::read_excel(f, sheet = "Review", col_types = "text") %>%
+      dplyr::transmute(ReviewRow = as.integer(ReviewRow), Q1 = trimws(Q1))
+  })
+  stopifnot(all(vapply(reviews_x8, nrow, integer(1)) == 161L))
+  votes71_x8 <- review_key_x8 %>%
+    dplyr::mutate(Rev1 = reviews_x8[[1]]$Q1[match(ReviewRow, reviews_x8[[1]]$ReviewRow)],
+                  Rev2 = reviews_x8[[2]]$Q1[match(ReviewRow, reviews_x8[[2]]$ReviewRow)],
+                  Rev3 = reviews_x8[[3]]$Q1[match(ReviewRow, reviews_x8[[3]]$ReviewRow)]) %>%
+    dplyr::rowwise() %>%
+    dplyr::mutate(n_path = sum(c(Rev1, Rev2, Rev3) %in% c("1", "2")),
+                  n_cont = sum(c(Rev1, Rev2, Rev3) %in% "3")) %>%
+    dplyr::ungroup() %>%
+    dplyr::mutate(verdict = dplyr::case_when(n_path >= 2 ~ "Pathogen", n_cont >= 2 ~ "Contaminant",
+                                             TRUE ~ "Unresolved"),
+                  truth = dplyr::if_else(verdict == "Unresolved", NA_integer_,
+                                         as.integer(verdict == "Pathogen")))
+  print(dplyr::count(votes71_x8, verdict))
+  resolved71_x8 <- votes71_x8 %>% dplyr::filter(!is.na(truth))
+  ext_val_x8 <- dplyr::bind_rows(
+    dplyr::bind_cols(tibble::tibble(model = "M0 frozen"), score_x8(resolved71_x8$truth, resolved71_x8$prob_frozen_M0)),
+    dplyr::bind_cols(tibble::tibble(model = "MM mixed"), score_x8(resolved71_x8$truth, resolved71_x8$prob_mixed_MM)),
+    dplyr::bind_cols(tibble::tibble(model = "M3 no genus"), score_x8(resolved71_x8$truth, resolved71_x8$prob_no_genus_M3)),
+    tibble::tibble(model = "Always Pathogen", n = nrow(resolved71_x8),
+                   Brier = mean((1 - resolved71_x8$truth)^2),
+                   Accuracy = mean(resolved71_x8$truth == 1))
+  ) %>%
+    dplyr::mutate(n_specimens = dplyr::n_distinct(resolved71_x8$SampleID),
+                  pathogen_share = mean(resolved71_x8$truth))
+  print(ext_val_x8, width = Inf)
+  readr::write_tsv(votes71_x8, file.path(out8x, "S8x_external_validation_votes_71.tsv"))
+  readr::write_tsv(ext_val_x8, file.path(out8x, "S8x_Table_external_validation_71.tsv"))
+
+  cal71_x8 <- resolved71_x8 %>%
+    tidyr::pivot_longer(c(prob_frozen_M0, prob_mixed_MM, prob_no_genus_M3),
+                        names_to = "model", values_to = "p") %>%
+    dplyr::group_by(model) %>% dplyr::mutate(bin = dplyr::ntile(p, 4)) %>%
+    dplyr::group_by(model, bin) %>%
+    dplyr::summarise(n = dplyr::n(), predicted = mean(p), observed = mean(truth), .groups = "drop")
+  p_cal71_x8 <- ggplot2::ggplot(cal71_x8, ggplot2::aes(predicted, observed, colour = model)) +
+    ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey60") +
+    ggplot2::geom_line() + ggplot2::geom_point(ggplot2::aes(size = n)) +
+    ggplot2::coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+    ggplot2::scale_size_continuous(range = c(1.5, 4), guide = "none") +
+    ggplot2::labs(x = "Mean predicted Pathogen probability", y = "Observed expert Pathogen fraction",
+                  colour = NULL,
+                  caption = "External check on the 71 previously unreviewed specimens; quartiles of predicted probability.") +
+    ggplot2::theme_classic(base_size = 11) + ggplot2::theme(legend.position = "bottom")
+  print(p_cal71_x8)
+  ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_external_validation_71.pdf"), p_cal71_x8,
+                  width = 170, height = 150, units = "mm", device = grDevices::cairo_pdf)
+  ggplot2::ggsave(file.path(dir_fig8x, "FigureS8x_external_validation_71.png"), p_cal71_x8,
+                  width = 170, height = 150, units = "mm", dpi = 600, bg = "white")
+}
+```
+
+**Reporting rule for 8.18, fixed now.** Report the frozen model's Brier, AUROC and calibration on the 71 next to the always-Pathogen rule and the pathogen share. If the frozen model does not beat always-Pathogen on Brier there, the classifier is reported as not useful for unreviewed specimens. The new verdicts also extend the adjudicated cohort for the descriptive analyses in Sections 4–7.
+
 # for binge
 
 ```{r}
