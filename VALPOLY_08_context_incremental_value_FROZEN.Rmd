@@ -4140,7 +4140,7 @@ cat(
 ```
 
 
-# 8.10–8.14 Extension models (added 2026-12-06, exploratory, not part of the frozen analysis)
+# 8.10–8.18 Extension models and checks (added 2026-12-06, exploratory, not part of the frozen analysis)
 
 **Why these sections exist.** The frozen classifier (Section 8.6) did not beat calling every detection a pathogen on accuracy (68.8% vs 69.9%), relative abundance received zero weight, and 61 of 65 "contaminant" calls in the 71 unreviewed specimens were genera pooled as `Other_genus`. Three changes were proposed:
 
